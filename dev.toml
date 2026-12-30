@@ -1,7 +1,7 @@
 format = 1
 
 [doctor]
-programs = ["git", "gh", "curl", "jq", "tar", "zstd", "zban", "mara"]
+programs = ["git", "gh", "curl", "jq", "tar", "zstd", "clang", "zban", "mara"]
 
 [setup]
 run = [

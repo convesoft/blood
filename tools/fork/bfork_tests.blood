@@ -102,3 +102,48 @@ test "filter_changed_workspace_blood keeps only workspace Blood paths" {
     assert kept[0u64] == "compiler/codegen/target_profile.blood"
     assert kept[1u64] == "std/os.blood"
 }
+
+/// @mara verifies REQ-FORK-TOOLCHAIN
+test "seed_version_matches_tag accepts exact version and rejects stale or prefix matches" {
+    assert seed_version_matches_tag("blood 0.0.27 (#b574eb11, store vintage #b6a0044a)", "v0.0.27")
+    assert seed_version_matches_tag("blood 0.0.27\n", "v0.0.27")
+    assert !seed_version_matches_tag("blood 0.0.26 (#deadbeef)", "v0.0.27")
+    assert !seed_version_matches_tag("blood 0.0.270 (#deadbeef)", "v0.0.27")
+    assert !seed_version_matches_tag("blood 0.0.28 (store vintage #b6a0044a)", "v0.0.27")
+}
+
+/// @mara verifies REQ-FORK-TOOLCHAIN
+test "should_download_scoped_llvm refuses download when explicit BLOOD_CC is set" {
+    assert !should_download_scoped_llvm(true, false)
+    assert !should_download_scoped_llvm(true, true)
+    assert !should_download_scoped_llvm(false, true)
+    assert should_download_scoped_llvm(false, false)
+}
+
+test "route_test_args preserves flags when targeting tools/fork and rejects mixed targets" {
+    let fork_routed: TestTarget = match route_test_args([
+        "--read-only-store", "--list", "-k", "parse_seed_pin", "tools/fork/bfork_tests.blood",
+    ]) {
+        .Ok(t) => t,
+        .Err(_) => TestTarget.DefaultSuite,
+    }
+    assert fork_routed == TestTarget.ForkPackage {
+        args: ["--read-only-store", "--list", "-k", "parse_seed_pin", "bfork_tests.blood"],
+    }
+
+    let ws_routed: TestTarget = match route_test_args([
+        "-k", "clang", "compiler/drive_core/toolchain/link_toolchain_tests.blood",
+    ]) {
+        .Ok(t) => t,
+        .Err(_) => TestTarget.DefaultSuite,
+    }
+    assert ws_routed == TestTarget.Workspace {
+        args: ["-k", "clang", "compiler/drive_core/toolchain/link_toolchain_tests.blood"],
+    }
+
+    let mixed: Result<TestTarget, str> = route_test_args([
+        "tools/fork/bfork_tests.blood",
+        "compiler/drive_core/toolchain/link_toolchain_tests.blood",
+    ])
+    assert mixed.is_err()
+}
