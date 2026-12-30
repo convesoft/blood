@@ -17,7 +17,7 @@ Intended outcome: `x86_64-unknown-none` generates kernel-safe x86-64 machine cod
 
 ## Relevant existing evidence and source references
 
-- Bor's merged `bor-4j836e` (PR #95): `~/Work/github.com/convesoft/bor/tools/insn_check.py` and `tools/test_insn_check.py` (22 unit tests) define the exact forbidden instruction families for kernel objects:
+- Bor's merged [convesoft/bor#95](https://github.com/convesoft/bor/pull/95) ([convesoft/bor/.zban/archive/bor-4j836e.md](https://github.com/convesoft/bor/blob/main/.zban/archive/bor-4j836e.md), verified on `0.0.28` in [convesoft/bor#96](https://github.com/convesoft/bor/pull/96)): [convesoft/bor/tools/insn_check.py](https://github.com/convesoft/bor/blob/main/tools/insn_check.py) and `tools/test_insn_check.py` (23 unit tests) implement Bor `REQ-KERNEL-INSNS` and define the exact forbidden instruction families for kernel objects:
   - Vector registers: `%xmmN`, `%ymmN`, `%zmmN`, `%mmN`, `%k0..7`.
   - x87/FP: `%st`, `%st(N)`, `f*` mnemonics.
   - Vector/FP state: `vzeroupper`, `vzeroall`, `ldmxcsr`, `stmxcsr`, `vldmxcsr`, `vstmxcsr`, `emms`, `femms`, `fxsave*`, `fxrstor*`, `xsave*`, `xrstor*`, `xgetbv`, `xsetbv`, `wait`.

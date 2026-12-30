@@ -38,3 +38,8 @@ Scope:
 ### Touched Mara IDs
 
 `GOAL-1`, `GOAL-2`, `REQ-FREESTANDING-TARGET`, `REQ-FREESTANDING-NO-HOST-RT`, `REQ-FREESTANDING-ISA-ABI`, `REQ-FREESTANDING-TRAPS`, `REQ-FREESTANDING-LINK-ABI`, `REQ-FREESTANDING-HOSTED-PARITY`, `ADR-4`, `ADR-5`, `ADR-6`, `RISK-REDZONE-AUDIT-GAP`, `RISK-UPSTREAM-TARGET-DRIFT`
+
+### Cross-project `convesoft/bor` alignment addendum
+
+- Added explicit Mara cross-project mapping (`GOAL-2`, `REQ-FREESTANDING-*`, `ADR-5`, `RISK-REDZONE-AUDIT-GAP` <-> Bor `GOAL-KRONA`, `GOAL-BLOOD`, `REQ-KERNEL-INSNS`, `REQ-NATIVE-EXEC`, `ADR-HANDOFF`, `ADR-BLOOD`, `ADR-NO-LIBEFI`, `ADR-NATIVE-BLOOD`, `RISK-HOST`), the downstream verification and adoption handoff protocol, and the four-step compiler-limitation feedback loop to `docs/fork/freestanding.mara.md`.
+- Recorded merged [convesoft/bor#96](https://github.com/convesoft/bor/pull/96) (`28416861898975f032fc12dd93914f7d148952e4`, `bor-8ta7cw`, official Blood `0.0.28` pin) and updated all Bor references in `.zban/` issue bodies to repository-qualified Markdown links while keeping native `zban` relations strictly project-local (`blf-*` only).

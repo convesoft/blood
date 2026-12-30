@@ -16,6 +16,42 @@ This page defines the product goal, observable requirements, accepted scope boun
   - Whether explicit floating-point operations on `x86_64-unknown-none` fail closed by default or lower through soft-float, and how explicit SIMD opt-in works if a consumer asks for it.
   - How a future increment might expose an optional kernel allocator or page source once the non-allocating v1 freestanding subset is proven.
 
+## Cross-project alignment with `convesoft/bor`
+
+Bor's official Blood `0.0.28` migration merged in [convesoft/bor#96](https://github.com/convesoft/bor/pull/96) (commit `28416861898975f032fc12dd93914f7d148952e4`, closing [convesoft/bor/.zban/archive/bor-8ta7cw.md](https://github.com/convesoft/bor/blob/main/.zban/archive/bor-8ta7cw.md)) with zero `.blood` source edits, after Bor's instruction audit merged in [convesoft/bor#95](https://github.com/convesoft/bor/pull/95) ([convesoft/bor/.zban/archive/bor-4j836e.md](https://github.com/convesoft/bor/blob/main/.zban/archive/bor-4j836e.md)). Because Bor now pins `0.0.28`, `convesoft/blood`'s `v0.0.28` base shares Bor's language and standard-library baseline.
+
+Native Mara relations and `zban` dependencies stay project-local in each repository. The table below records the explicit cross-project references between `convesoft/blood` contracts and `convesoft/bor` items in [product.mara.md](https://github.com/convesoft/bor/blob/main/docs/product.mara.md), [boot.mara.md](https://github.com/convesoft/bor/blob/main/docs/boot.mara.md), and [native.mara.md](https://github.com/convesoft/bor/blob/main/docs/native.mara.md).
+
+| `convesoft/blood` item | `convesoft/bor` item(s) | Boundary and alignment |
+| --- | --- | --- |
+| `GOAL-2` | `GOAL-KRONA`, `GOAL-BLOOD` (`Draft`) | `GOAL-2` delivers generic freestanding x86-64 compilation. Bor's `GOAL-KRONA` and `GOAL-BLOOD` consume it and validate compiler changes in Krona. |
+| `REQ-FREESTANDING-TARGET` | `ADR-HANDOFF`, `ADR-NATIVE-BLOOD` | Satisfies the revisit condition in `ADR-HANDOFF` and `ADR-NATIVE-BLOOD` once Blood offers a freestanding x86-64 target. |
+| `REQ-FREESTANDING-NO-HOST-RT` | `RISK-HOST`, `REQ-NATIVE-EXEC` | Removes the compiler-side root cause of host runtime symbol leakage (`RISK-HOST`) and supports standalone Blood executables without Linux loaders or syscalls (`REQ-NATIVE-EXEC`). |
+| `REQ-FREESTANDING-ISA-ABI` | `REQ-KERNEL-INSNS`, `RISK-HOST` | Enforces kernel-safe x86-64 code generation by default (removing Bor's `BLOOD_CPU=-mgeneral-regs-only` workaround) and adds red-zone protection (`RISK-REDZONE-AUDIT-GAP`). |
+| `REQ-FREESTANDING-TRAPS` | `RISK-HOST`, `ADR-BLOOD` (`Draft`) | Resolves the checked-slice and overflow trap hazard in `RISK-HOST` so kernel policy can move to Blood (`ADR-BLOOD`) without disabling checks or hoisting locals manually. |
+| `REQ-FREESTANDING-LINK-ABI` | `ADR-NO-LIBEFI`, `ADR-NATIVE-BLOOD`, `REQ-NATIVE-EXEC` | Defines external-linker ELF64 staticlib `--gc-sections --no-undefined`, `@export` and `@c_fn` entry points, SysV64 C ABI, and the freestanding `memcpy` and `memset` contract paired with `ADR-NO-LIBEFI`. |
+| `ADR-5` | `REQ-BOOT`, `REQ-CONSOLE`, `ADR-HANDOFF`, `ADR-NO-LIBEFI`, `REQ-NATIVE-*`, `ADR-NATIVE-JOB` | Keeps UEFI handoff, COM1 serial, Bor ABI v1, supervisor policy, and fixed memory layouts inside `convesoft/bor`. |
+| `RISK-REDZONE-AUDIT-GAP` | `REQ-KERNEL-INSNS` | Records that Bor's `REQ-KERNEL-INSNS` (`tools/insn_check.py`) does not inspect negative `%rsp` red-zone accesses, so `dev verify freestanding` (`blf-3ra6pj`) checks red-zone discipline directly. |
+
+### Downstream verification and adoption handoff
+
+Every `dev verify krona` run (`blf-n3nk5x`) and downstream adoption handoff records a reproducible verification bundle:
+
+1. **Compiler provenance:** exact `convesoft/blood` commit SHA, build variant (`--dev` or `--release`), built binary path (`target/fork/blood` or `target/fork/blood-release`), binary SHA-256, `blood --version` output, and scoped Clang version (`23.1.8`). `dev verify krona` isolates compiler resolution in the disposable checkout and includes a negative control proving fallback to ambient `~/.blood/default` cannot pass.
+2. **Pinned Bor revision:** exact `convesoft/bor` commit SHA tested (current baseline `28416861898975f032fc12dd93914f7d148952e4` from [convesoft/bor#96](https://github.com/convesoft/bor/pull/96)).
+3. **Target configuration:** exact `--target x86_64-unknown-none` and `--emit staticlib` flags, confirmation that `BLOOD_CPU=-mgeneral-regs-only` is omitted, and any minimal disposable-checkout Makefile override needed before Bor adopts the target.
+4. **Verification evidence:** exact commands and verdicts for Bor host tests, `blood lint`, `tools/test_insn_check.py`, link-time `tools/insn_check.py` audits (`build/kernel.o`, `build/job.o`, userspace executables, `--linked %/krona.so`), linked vs archive undefined-symbol checks, and Krona's QEMU guest suite (`dev verify boot` and `dev checks`).
+5. **Reproducibility and adoption boundary:** every check runs in a fresh `$TMPDIR` copy without mutating the source `convesoft/bor` checkout or `~/.blood/default`. Updating Bor's tracked `workspace.blood`, `Makefile`, CI pin, and Mara items happens in a separate reviewed increment in `convesoft/bor` (under [convesoft/bor/.zban/bor-g6ax28.md](https://github.com/convesoft/bor/blob/main/.zban/bor-g6ax28.md)).
+
+### Compiler limitation feedback process
+
+When Krona development in `convesoft/bor` hits a compiler limitation or freestanding regression, follow four steps:
+
+1. **Minimize:** reduce the failure to a small standalone Blood reproducer with no UEFI, QEMU, or Bor ABI dependencies (following [convesoft/bor/experiments/blood/README.md](https://github.com/convesoft/bor/blob/main/experiments/blood/README.md)). Record the originating `bor-*` issue, Bor commit SHA, and compiler SHA or version.
+2. **Classify and track:** open a `blf-*` issue in `convesoft/blood` with a repository-qualified Markdown link to the Bor issue while keeping native `zban` relations project-local. Confirm the fix belongs to generic `x86_64-unknown-none` behavior rather than Krona-specific policy (`ADR-5`).
+3. **Fix and guard:** implement the fix in `convesoft/blood`, add a compiler regression test, and extend `dev verify freestanding` (`blf-3ra6pj`) with a positive check and failing negative control when a freestanding contract is affected.
+4. **Confirm downstream:** rerun `dev verify krona` (`blf-n3nk5x`) against the pinned `convesoft/bor` revision and record the compiler SHA, Bor SHA, command, and verdict on both the `blf-*` issue and the originating `bor-*` issue.
+
 ---
 
 <a id="01MB4J8AKRA4NTK8Z28MDEZN3M"></a>

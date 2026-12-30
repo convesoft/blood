@@ -17,11 +17,11 @@ Intended outcome: `x86_64-unknown-none` preserves all Blood runtime safety check
 
 ## Relevant existing evidence and source references
 
-- Downstream reproducer in Bor:
-  - `~/Work/github.com/convesoft/bor/experiments/blood/README.md`
-  - `~/Work/github.com/convesoft/bor/experiments/blood/main.blood` (`slice_trap`/`send_fields`, `slice_local`, `loop_trap`/`feed_all`, `loop_local`)
-  - `~/Work/github.com/convesoft/bor/experiments/blood/test.c` (49 slice length combinations across `{0, 1, 63, 64, 65, 2^32, UINT64_MAX}` and 9 loop transfer cases)
-  - `~/Work/github.com/convesoft/bor/experiments/blood/check.sh`
+- Downstream reproducer and contracts in `convesoft/bor` (mitigates Bor `RISK-HOST` and unblocks Bor `ADR-BLOOD` / [convesoft/bor/.zban/bor-g6ax28.md](https://github.com/convesoft/bor/blob/main/.zban/bor-g6ax28.md)):
+  - [convesoft/bor/experiments/blood/README.md](https://github.com/convesoft/bor/blob/main/experiments/blood/README.md)
+  - [convesoft/bor/experiments/blood/main.blood](https://github.com/convesoft/bor/blob/main/experiments/blood/main.blood) (`slice_trap`/`send_fields`, `slice_local`, `loop_trap`/`feed_all`, `loop_local`)
+  - [convesoft/bor/experiments/blood/test.c](https://github.com/convesoft/bor/blob/main/experiments/blood/test.c) (49 slice length combinations across `{0, 1, 63, 64, 65, 2^32, UINT64_MAX}` and 9 loop transfer cases)
+  - [convesoft/bor/experiments/blood/check.sh](https://github.com/convesoft/bor/blob/main/experiments/blood/check.sh)
 - Existing v0.0.28 owners:
   - `compiler/llvm/llvm_rt_prelude.blood` (21 `@__blood_trap_*` wrappers, `@__blood_fail_report`)
   - `compiler/llvm/runtime/freestanding.blood:727-768` (`push_freestanding_traps_and_fail`: currently 32-bit `align 4` / `i32` `ptrtoint`, writes `@__blood_last_trap`, calls `@llvm.trap(); unreachable`, no-op `@__blood_blame`)

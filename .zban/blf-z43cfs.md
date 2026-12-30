@@ -17,9 +17,9 @@ Intended outcome: `x86_64-unknown-none` produces clean, deterministic ELF64 stat
 
 ## Relevant existing evidence and source references
 
-- Downstream consumer evidence in Bor:
-  - `~/Work/github.com/convesoft/bor/Makefile`: links `build/kernel.o` (`ld -r --gc-sections -u krona_enter`), `build/job.o` (`krona_job`, `krona_inversions` in a single 4096-byte page via `boot/job.ld`), `build/supervisor` (`bor_start` via `user/supervisor.ld`), and provides scalar `memset`/`memcpy` in `boot/efi.c:143-159` because Blood-emitted code calls them.
-  - `~/Work/github.com/convesoft/bor/experiments/blood/main.blood`: had to define a dummy `@export("root")` because `--emit staticlib` rejects packages whose entry points are `@c_fn(..., signal_safe: true)` callbacks.
+- Downstream consumer evidence in `convesoft/bor` (aligned with Bor `ADR-NO-LIBEFI`, `ADR-NATIVE-BLOOD`, and `REQ-NATIVE-EXEC` in [convesoft/bor/docs/boot.mara.md](https://github.com/convesoft/bor/blob/main/docs/boot.mara.md) and [convesoft/bor/docs/native.mara.md](https://github.com/convesoft/bor/blob/main/docs/native.mara.md)):
+  - [convesoft/bor/Makefile](https://github.com/convesoft/bor/blob/main/Makefile): links `build/kernel.o` (`ld -r --gc-sections -u krona_enter`), `build/job.o` (`krona_job`, `krona_inversions` in a single 4096-byte page via `boot/job.ld`), `build/supervisor` (`bor_start` via `user/supervisor.ld`), and provides scalar `memset` and `memcpy` in `boot/efi.c` (`ADR-NO-LIBEFI`, [convesoft/bor#95](https://github.com/convesoft/bor/pull/95)) because Blood-emitted code calls them.
+  - [convesoft/bor/experiments/blood/main.blood](https://github.com/convesoft/bor/blob/main/experiments/blood/main.blood): had to define a dummy `@export("root")` because `--emit staticlib` rejects packages whose entry points are `@c_fn(..., signal_safe: true)` callbacks.
 - Existing v0.0.28 owners:
   - `compiler/drive/build/targets.blood` (`qv2_export_name`, `qv2_link_refusal`, `V2BuildShape`, `--emit-header`, `@export` consts)
   - `compiler/drive_core/link_policy.blood` (`LinkKind`, `link_is_archive`, `CDYLIB_HOST_HOOKS`, `--rt-prefix`)

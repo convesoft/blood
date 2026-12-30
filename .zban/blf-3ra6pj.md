@@ -20,12 +20,12 @@ Intended outcome: add a real `dev verify freestanding` command in `dev.toml` bac
 
 ## Relevant existing evidence and source references
 
-- Bor checked-transfer fixtures and checks:
-  - `~/Work/github.com/convesoft/bor/experiments/blood/README.md`
-  - `~/Work/github.com/convesoft/bor/experiments/blood/main.blood` (`slice_trap`, `slice_local`, `loop_trap`, `loop_local`)
-  - `~/Work/github.com/convesoft/bor/experiments/blood/test.c` (49 slice length pairs across `{0, 1, 63, 64, 65, 2^32, UINT64_MAX}` and 9 loop transfer cases)
-  - `~/Work/github.com/convesoft/bor/experiments/blood/check.sh`
-- Bor instruction audit rules: `~/Work/github.com/convesoft/bor/tools/insn_check.py` (vector registers `%xmm`/`%ymm`/`%zmm`/`%mm`/`%k0..7`, x87 `%st`/`f*`, FP/vector state instructions, `%fs:`/`%gs:`/TLS instructions, `syscall`/`sysret`, `(bad)`).
+- Bor checked-transfer fixtures and checks (aligned with Bor `RISK-HOST` and [convesoft/bor/.zban/bor-g6ax28.md](https://github.com/convesoft/bor/blob/main/.zban/bor-g6ax28.md)):
+  - [convesoft/bor/experiments/blood/README.md](https://github.com/convesoft/bor/blob/main/experiments/blood/README.md)
+  - [convesoft/bor/experiments/blood/main.blood](https://github.com/convesoft/bor/blob/main/experiments/blood/main.blood) (`slice_trap`, `slice_local`, `loop_trap`, `loop_local`)
+  - [convesoft/bor/experiments/blood/test.c](https://github.com/convesoft/bor/blob/main/experiments/blood/test.c) (49 slice length pairs across `{0, 1, 63, 64, 65, 2^32, UINT64_MAX}` and 9 loop transfer cases)
+  - [convesoft/bor/experiments/blood/check.sh](https://github.com/convesoft/bor/blob/main/experiments/blood/check.sh)
+- Bor instruction audit rules ([convesoft/bor#95](https://github.com/convesoft/bor/pull/95), [convesoft/bor/.zban/archive/bor-4j836e.md](https://github.com/convesoft/bor/blob/main/.zban/archive/bor-4j836e.md), Bor `REQ-KERNEL-INSNS`): [convesoft/bor/tools/insn_check.py](https://github.com/convesoft/bor/blob/main/tools/insn_check.py) (vector registers `%xmm`/`%ymm`/`%zmm`/`%mm`/`%k0..7`, x87 `%st`/`f*`, FP/vector state instructions, `%fs:`/`%gs:`/TLS instructions, `syscall`/`sysret`, `(bad)`).
 - Fork runner and Mara setup: `tools/fork/bfork.blood`, `tools/fork/bfork_tests.blood`, `dev.toml`, `docs/fork/freestanding.mara.md`.
 
 ## Scope and explicit non-goals

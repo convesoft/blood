@@ -74,6 +74,7 @@ Non-goals:
 
 - Blocked by: none (ready to start immediately).
 - Unblocks: `blf-f6t6ky` (freestanding runtime independence) and `blf-4v90gy` (kernel-safe x86-64 code generation), and transitively `blf-67jj7a`, `blf-z43cfs`, `blf-3ra6pj`, and `blf-n3nk5x`.
+- Downstream consumer alignment: satisfies the freestanding-target revisit trigger in [convesoft/bor/docs/boot.mara.md](https://github.com/convesoft/bor/blob/main/docs/boot.mara.md) (`ADR-HANDOFF`) and [convesoft/bor/docs/native.mara.md](https://github.com/convesoft/bor/blob/main/docs/native.mara.md) (`ADR-NATIVE-BLOOD`, baseline Blood `0.0.28` merged in [convesoft/bor#96](https://github.com/convesoft/bor/pull/96)).
 
 ## Relevant Mara IDs
 

@@ -67,6 +67,7 @@ Non-goals:
 - Blocked by: `blf-907xeq` (target identity and bare archive routing).
 - Parallel with: `blf-4v90gy` (kernel-safe x86-64 code generation).
 - Unblocks: `blf-67jj7a` (freestanding trap and failure handling), `blf-z43cfs` (freestanding ELF64 entry points and external-linker ABI contract), `blf-3ra6pj`, and `blf-n3nk5x`.
+- Downstream consumer alignment: addresses the compiler-side root cause of [convesoft/bor/docs/boot.mara.md](https://github.com/convesoft/bor/blob/main/docs/boot.mara.md) (`RISK-HOST`), supports [convesoft/bor/docs/native.mara.md](https://github.com/convesoft/bor/blob/main/docs/native.mara.md) (`REQ-NATIVE-EXEC`), and aligns with [convesoft/bor/.zban/bor-q91rm0.md](https://github.com/convesoft/bor/blob/main/.zban/bor-q91rm0.md).
 
 ## Relevant Mara IDs
 
