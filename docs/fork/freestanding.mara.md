@@ -12,7 +12,7 @@ This page defines the product goal, observable requirements, accepted scope boun
   - Whether `x86_64-unknown-none` defaults to `-fPIC` or non-PIC relocation and code-model settings (`-mcmodel`), and how any override is exposed without adding untracked environment variables.
   - How `unit_stack_probe_attrs` handles kernel stacks that lack OS guard pages.
   - Whether freestanding memory intrinsics (`memcpy`, `memset`, `memmove`, `memcmp`) are emitted as scalar helpers, expanded inline for bounded sizes, or declared as an explicit external environment contract.
-  - How `@c_fn` callback-only staticlib rooting and symbol visibility should be scoped (bare-only versus all staticlib targets), and whether single-object emission (`--emit obj`) is needed alongside static archives.
+  - What exact linkage and symbol visibility (`default` versus `hidden`) bare-target `@c_fn(..., signal_safe: true)` callback-only staticlib roots need for `ld -u <sym>` (scoped strictly to `x86_64-unknown-none` to preserve `REQ-FREESTANDING-HOSTED-PARITY`), and whether single-object emission (`--emit obj`) is needed alongside static archives.
   - Whether explicit floating-point operations on `x86_64-unknown-none` fail closed by default or lower through soft-float, and how explicit SIMD opt-in works if a consumer asks for it.
   - How a future increment might expose an optional kernel allocator or page source once the non-allocating v1 freestanding subset is proven.
 
@@ -139,7 +139,7 @@ Bounds checks, integer overflow checks, division-by-zero checks, requires and en
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-2](#01MB4J8AKRA4NTK8Z28MDEZN3M) |
 
-Freestanding x86_64-unknown-none static libraries emit per-definition sections compatible with external ld -r --gc-sections and ld -static --gc-sections --no-undefined -T links, distinguish archive-level symbol tables from symbols retained in linked outputs, support exported C ABI entry points (@export and @c_fn callbacks plus extern service calls under x86-64 SysV ABI) without requiring dummy @export wrappers, support --emit-header, and define an explicit contract for freestanding memory intrinsics (memcpy, memset, memmove, memcmp).
+Freestanding x86_64-unknown-none static libraries emit per-definition sections compatible with external ld -r --gc-sections and ld -static --gc-sections --no-undefined -T links, distinguish archive-level symbol tables from symbols retained in linked outputs, support exported C ABI entry points (@export and @c_fn(..., signal_safe: true) callbacks plus extern service calls under x86-64 SysV ABI) without requiring dummy @export wrappers on bare targets, support --emit-header, and define an explicit contract for freestanding memory intrinsics (memcpy, memset, memmove, memcmp).
 
 ---
 
