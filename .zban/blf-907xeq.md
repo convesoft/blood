@@ -15,7 +15,7 @@ Intended outcome: `blood build --target x86_64-unknown-none` (and aliases `none-
 
 ## Relevant existing evidence and source references
 
-- Upstream PR `anomalyco/blood#2225` (open, code-clean on `dev`, `simon/os-pr03-target-none`): establishes the public target interface (`x86_64-unknown-none`, `none-x64`, `x86_64-unknown-none-elf`, `TargetOsKind.Bare`, `ParsedEnv.Bare`, `os_tag = 4`, `@target(os: "none")`, `Ffi.none`, `Option<ErrnoKind>`, seed-compatible 4-variant `std.os.Os` bridge, `link_bare_refusal`). Note that PR #2225 sits on post-v0.0.28 `dev` (`target_contract.blood`); this fork is pinned to v0.0.28 (`compiler/codegen/target_profile.blood`).
+- Upstream PR `anomalyco/blood#2225` (open, unmerged, and currently `CONFLICTING` on `dev`; branch `simon/os-pr03-target-none`): establishes the reviewed public target interface (`x86_64-unknown-none`, `none-x64`, `x86_64-unknown-none-elf`, `TargetOsKind.Bare`, `ParsedEnv.Bare`, `os_tag = 4`, `@target(os: "none")`, `Ffi.none`, `Option<ErrnoKind>`, seed-compatible 4-variant `std.os.Os` bridge, `link_bare_refusal`). Note that PR #2225 is based on pre-v0.0.28 ancestor `00a6106df`, before commit `458748c05` (`#9513`) deleted `target_contract.blood` and introduced the closed `TargetSpec` ADT already present in `v0.0.28` (`compiler/codegen/target_profile.blood`).
 - Existing v0.0.28 owners:
   - `compiler/codegen/target_profile.blood` (`LlvmTarget`, `TargetOsKind`, `TARGET_PROFILES`, `TargetProfile.os_tag`, `TargetProfile.is_freestanding`)
   - `compiler/drive_core/target.blood` (`Target`, `Target.parse`)
@@ -50,7 +50,7 @@ Non-goals:
 
 ## Questions the implementing agent must resolve
 
-- How to map PR #2225's target-contract additions onto v0.0.28's `compiler/codegen/target_profile.blood` without backporting unrelated post-v0.0.28 `dev` refactors.
+- How to adapt PR #2225's pre-`458748c05` target additions onto `v0.0.28`'s closed `TargetSpec` ADT in `compiler/codegen/target_profile.blood` and `compiler/drive_core/target.blood` without reviving deleted `target_contract.blood`.
 - Which compiler stages and cache-key encoders hash `TargetOsKind`, `LlvmTarget`, or `Target` (including `verdicts.blood`, `stage_identity.blood`, and `objcache.blood`), and whether `CACHE_FORMAT` or `WIRE_VERSION` needs a bump or stays unchanged as in PR #2225.
 - Whether Clang vs in-process `libLLVM` object compilation should be routed identically or Clang-only initially for bare `staticlib` emission, and how `observe_elf_linker` behaves when `target.is_bare()` is true.
 
@@ -74,7 +74,7 @@ Non-goals:
 
 - Blocked by: none (ready to start immediately).
 - Unblocks: `blf-f6t6ky` (freestanding runtime independence) and `blf-4v90gy` (kernel-safe x86-64 code generation), and transitively `blf-67jj7a`, `blf-z43cfs`, `blf-3ra6pj`, and `blf-n3nk5x`.
-- Downstream consumer alignment: satisfies the freestanding-target revisit trigger in [convesoft/bor/docs/boot.mara.md](https://github.com/convesoft/bor/blob/main/docs/boot.mara.md) (`ADR-HANDOFF`) and [convesoft/bor/docs/native.mara.md](https://github.com/convesoft/bor/blob/main/docs/native.mara.md) (`ADR-NATIVE-BLOOD`, baseline Blood `0.0.28` merged in [convesoft/bor#96](https://github.com/convesoft/bor/pull/96)).
+- Downstream consumer alignment: provides the prerequisite target identity (`x86_64-unknown-none`) toward revisiting [convesoft/bor/docs/boot.mara.md](https://github.com/convesoft/bor/blob/main/docs/boot.mara.md) (`ADR-HANDOFF`) and [convesoft/bor/docs/native.mara.md](https://github.com/convesoft/bor/blob/main/docs/native.mara.md) (`ADR-NATIVE-BLOOD`, baseline Blood `0.0.28` merged in [convesoft/bor#96](https://github.com/convesoft/bor/pull/96)). Those downstream revisit conditions are satisfied only once the full freestanding capability is implemented and verified through `blf-3ra6pj` and `blf-n3nk5x` (and upstream availability is assessed for `ADR-NATIVE-BLOOD`).
 
 ## Relevant Mara IDs
 

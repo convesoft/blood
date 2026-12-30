@@ -30,7 +30,7 @@ Intended outcome: `x86_64-unknown-none` produces clean, deterministic ELF64 stat
 ## Scope and explicit non-goals
 
 In scope:
-- Entry-point rooting and symbol visibility for `x86_64-unknown-none`: support `@export` functions/consts and evaluate admitting `@c_fn` callbacks as archive entry roots without requiring a dummy `@export` function; ensure exported symbol names and linkage (`default` vs `hidden`) match external-linker expectations (`-u <sym>`).
+- Entry-point rooting and symbol visibility for `x86_64-unknown-none`: support `@export` functions/consts AND admit `@c_fn` callbacks as staticlib archive entry roots without requiring a dummy `@export` function (directly fulfilling `REQ-FREESTANDING-LINK-ABI`); ensure exported symbol names and linkage (`default` vs `hidden`) match external-linker expectations (`-u <sym>`).
 - Per-definition section layout (`-ffunction-sections -fdata-sections`) verified under both `ld -r --gc-sections` and `ld -static --gc-sections --no-undefined -T <script>`, explicitly distinguishing archive-level symbol tables from symbols retained in linked outputs.
 - Verify x86-64 SysV64 C ABI compliance for `@export`, `@c_fn`, and `extern service` calls (scalar, pointer, `@repr(C)` struct, sret, slice/buffer patterns) against real C callers and callees compiled with `-ffreestanding -mno-red-zone -mgeneral-regs-only`.
 - Verify `--emit-header` generates valid freestanding C11 headers (avoiding hosted-only libc assumptions if any).
@@ -50,14 +50,14 @@ Non-goals:
 
 ## Questions the implementing agent must resolve
 
-- Whether `--emit staticlib` should admit `@c_fn` roots on `x86_64-unknown-none` (or on all staticlib targets) when no `@export` function is present, and what visibility `@c_fn` symbols should have for `ld -u <sym>`.
+- Whether callback-only `@c_fn` staticlib rooting should apply only on `x86_64-unknown-none` or across all `--emit staticlib` targets, and what exact linkage/visibility (`default` vs `hidden`) `@c_fn` symbols need for `ld -u <sym>`.
 - Whether a single relocatable object output (`--emit obj`) is needed or whether `--emit staticlib` (`.a` with `-ffunction-sections -fdata-sections`) already cleanly serves both `ld -r --gc-sections -u <sym>` and `ld -static --gc-sections --no-undefined`.
 - Whether `x86_64-unknown-none` should omit hosted library hooks (`blood_rt_init` / `CDYLIB_HOST_HOOKS`) from bare staticlib symbol tables unless explicitly requested.
 - Whether compiler-emitted `memcpy`/`memset`/`memmove`/`memcmp` calls should be satisfied by scalar helpers in the freestanding runtime archive member (GC'd if unused) or left as standard `-ffreestanding` external symbols supplied by the kernel.
 
 ## Observable acceptance criteria
 
-- A freestanding Blood package exposing `@export` functions (and `@c_fn` callbacks if admitted) plus `extern service` imports compiles with `--target x86_64-unknown-none --emit staticlib` and links cleanly with both `ld -r --gc-sections -u <entry>` and `ld -static --gc-sections --no-undefined -T <minimal.ld>` against a C and assembly test program compiled with `-ffreestanding -mno-red-zone -mgeneral-regs-only`.
+- Both a freestanding Blood package exposing `@export` functions and a dedicated **callback-only** freestanding Blood package exposing only `@c_fn` callbacks (zero `@export` declarations) plus `extern service` imports compile with `--target x86_64-unknown-none --emit staticlib` and link cleanly with both `ld -r --gc-sections -u <entry>` and `ld -static --gc-sections --no-undefined -T <minimal.ld>` against a C and assembly test program compiled with `-ffreestanding -mno-red-zone -mgeneral-regs-only`.
 - Linking one entry point with `--gc-sections` drops unreachable functions and archive members; linked output retains zero unexpected undefined symbols and matches the documented freestanding `memcpy`/`memset`/`memmove`/`memcmp` contract.
 - `--emit-header` produces a valid C11 header that compiles cleanly under `clang -ffreestanding -std=c11 -Wall -Werror` and matches the actual SysV64 ABI of exported functions and `@repr(C)` structs.
 - Hosted staticlib/cdylib builds on Linux remain unchanged.
@@ -65,7 +65,7 @@ Non-goals:
 ## Required regression tests, negative controls, and external verification
 
 - Compiler tests for bare staticlib export/entry resolution, `--emit-header`, and archive packaging.
-- Outside-judge link test using real `clang --target=x86_64-unknown-none -ffreestanding -mno-red-zone -mgeneral-regs-only` + `ld` (`ld -r --gc-sections` and `ld -static --gc-sections --no-undefined -T <script>`), checking:
+- Outside-judge link test using real `clang --target=x86_64-unknown-none -ffreestanding -mno-red-zone -mgeneral-regs-only` + `ld` (`ld -r --gc-sections` and `ld -static --gc-sections --no-undefined -T <script>`), covering both an `@export` package and a dedicated callback-only (`@c_fn`-only, zero `@export`) regression fixture, checking:
   - Archive-level symbol table (`nm -g`) vs linked symbol table (`nm`, `nm -u`, `readelf -s`) proving `--gc-sections` drops unused code and retains zero host symbols.
   - C-to-Blood and Blood-to-`extern service` C ABI round-trip tests (scalars, pointers, `@repr(C)` structs, multi-argument calls, sret returns).
 - Negative controls: verify linking fails under `--no-undefined` when a declared `extern service` C symbol is omitted, and verify duplicate `@export` symbols are rejected at compile time.

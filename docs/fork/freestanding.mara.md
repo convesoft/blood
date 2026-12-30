@@ -12,7 +12,7 @@ This page defines the product goal, observable requirements, accepted scope boun
   - Whether `x86_64-unknown-none` defaults to `-fPIC` or non-PIC relocation and code-model settings (`-mcmodel`), and how any override is exposed without adding untracked environment variables.
   - How `unit_stack_probe_attrs` handles kernel stacks that lack OS guard pages.
   - Whether freestanding memory intrinsics (`memcpy`, `memset`, `memmove`, `memcmp`) are emitted as scalar helpers, expanded inline for bounded sizes, or declared as an explicit external environment contract.
-  - Whether `--emit staticlib` should accept `@c_fn` callbacks without a dummy `@export` function, and whether single-object emission (`--emit obj`) is needed alongside static archives.
+  - How `@c_fn` callback-only staticlib rooting and symbol visibility should be scoped (bare-only versus all staticlib targets), and whether single-object emission (`--emit obj`) is needed alongside static archives.
   - Whether explicit floating-point operations on `x86_64-unknown-none` fail closed by default or lower through soft-float, and how explicit SIMD opt-in works if a consumer asks for it.
   - How a future increment might expose an optional kernel allocator or page source once the non-allocating v1 freestanding subset is proven.
 
@@ -24,8 +24,8 @@ Native Mara relations and `zban` dependencies stay project-local in each reposit
 
 | `convesoft/blood` item | `convesoft/bor` item(s) | Boundary and alignment |
 | --- | --- | --- |
-| `GOAL-2` | `GOAL-KRONA`, `GOAL-BLOOD` (`Draft`) | `GOAL-2` delivers generic freestanding x86-64 compilation. Bor's `GOAL-KRONA` and `GOAL-BLOOD` consume it and validate compiler changes in Krona. |
-| `REQ-FREESTANDING-TARGET` | `ADR-HANDOFF`, `ADR-NATIVE-BLOOD` | Satisfies the revisit condition in `ADR-HANDOFF` and `ADR-NATIVE-BLOOD` once Blood offers a freestanding x86-64 target. |
+| `GOAL-2` | `GOAL-KRONA`, `GOAL-BLOOD` (`Draft`), `ADR-HANDOFF`, `ADR-NATIVE-BLOOD` | `GOAL-2` delivers generic freestanding x86-64 compilation. Completing and verifying the full `GOAL-2` capability (`blf-3ra6pj` and `blf-n3nk5x`) is what enables revisiting Bor's `ADR-HANDOFF` and `ADR-NATIVE-BLOOD` (noting `ADR-NATIVE-BLOOD` also tracks upstream availability), while `GOAL-KRONA` and `GOAL-BLOOD` consume and validate it in Krona. |
+| `REQ-FREESTANDING-TARGET` | `ADR-HANDOFF`, `ADR-NATIVE-BLOOD` | Supplies the prerequisite target identity (`x86_64-unknown-none`) needed by later freestanding increments; alone it does not satisfy `ADR-HANDOFF` or `ADR-NATIVE-BLOOD` because hosted runtime removal, kernel-safe codegen, traps, and external-linker verification land in subsequent increments. |
 | `REQ-FREESTANDING-NO-HOST-RT` | `RISK-HOST`, `REQ-NATIVE-EXEC` | Removes the compiler-side root cause of host runtime symbol leakage (`RISK-HOST`) and supports standalone Blood executables without Linux loaders or syscalls (`REQ-NATIVE-EXEC`). |
 | `REQ-FREESTANDING-ISA-ABI` | `REQ-KERNEL-INSNS`, `RISK-HOST` | Enforces kernel-safe x86-64 code generation by default (removing Bor's `BLOOD_CPU=-mgeneral-regs-only` workaround) and adds red-zone protection (`RISK-REDZONE-AUDIT-GAP`). |
 | `REQ-FREESTANDING-TRAPS` | `RISK-HOST`, `ADR-BLOOD` (`Draft`) | Resolves the checked-slice and overflow trap hazard in `RISK-HOST` so kernel policy can move to Blood (`ADR-BLOOD`) without disabling checks or hoisting locals manually. |
@@ -170,9 +170,9 @@ Freestanding x86_64-unknown-none support changes no observable behavior, ABI, de
 | Contributes to | [GOAL-2](#01MB4J8AKRA4NTK8Z28MDEZN3M) |
 | Justifies | [REQ-FREESTANDING-TARGET](#01MB4J8Z8SA4SEZKVXMMSG0B2F) |
 
-Adopt the public target interface established by code-clean upstream PR anomalyco/blood#2225: target triple x86_64-unknown-none (aliases none-x64 and x86_64-unknown-none-elf), TargetOsKind.Bare, os_tag 4, @target(os: "none"), Ffi.none, Option<ErrnoKind>, and the four-variant seed-compatible std.os.Os bridge that keeps the pinned v0.0.27 bootstrap seed building. Implement that interface atop v0.0.28's compiler/codegen/target_profile.blood rather than porting post-v0.0.28 upstream dev refactors such as target_contract.blood, so future sync/upstream-v* merges stay small and conflict-light.
+Adopt the public target interface established by upstream PR anomalyco/blood#2225: target triple x86_64-unknown-none (aliases none-x64 and x86_64-unknown-none-elf), TargetOsKind.Bare, os_tag 4, @target(os: "none"), Ffi.none, Option<ErrnoKind>, and the four-variant seed-compatible std.os.Os bridge that keeps the pinned v0.0.27 bootstrap seed building. PR #2225 is based on pre-v0.0.28 ancestor 00a6106df (before commit 458748c05 / #9513 removed target_contract.blood and introduced the closed TargetSpec ADT already present in v0.0.28) and is currently unmerged and conflicting against upstream dev. Implement that public interface directly on v0.0.28's closed TargetSpec and compiler/codegen/target_profile.blood so future sync/upstream-v* merges stay small and conflict-light.
 
-Non-goals: inventing a fork-specific triple or OS tag; adding a fifth std.os.Os variant before the bootstrap seed advances; backporting unrelated upstream dev refactors.
+Non-goals: inventing a fork-specific triple or OS tag; adding a fifth std.os.Os variant before the bootstrap seed advances; reviving deleted target_contract.blood.
 
 Rejected: inventing a custom krona or elf-bare target spelling (guarantees upstream divergence); bumping the pinned bootstrap seed early (violates ADR-3).
 
@@ -234,7 +234,7 @@ Bor's merged instruction audit (bor-4j836e, PR #95) checks vector registers, x87
 
 <a id="01MB4J8ZE6JT649M3PZYFR2EHZ"></a>
 
-## Upstream dev has diverged from v0.0.28 around target contracts
+## Upstream PR #2225 is unmerged and conflicting against dev, so upstream target contracts may still change
 
 | Type | Risk |
 | --- | --- |
@@ -244,4 +244,4 @@ Bor's merged instruction audit (bor-4j836e, PR #95) checks vector registers, x87
 | Threatens | [GOAL-1](decisions.mara.md#01MB4E9M0VA08VR6Z5FR18FK3Z) |
 | Threatens | [GOAL-2](#01MB4J8AKRA4NTK8Z28MDEZN3M) |
 
-Upstream PR anomalyco/blood#2225 targets post-v0.0.28 dev after the compiler/codegen/target_contract.blood split and other internal refactors. Implementing x86_64-unknown-none atop v0.0.28 target_profile.blood will require targeted reconciliation during a future sync/upstream-v* merge once upstream releases those refactors or merges PR #2225. Matching PR #2225's public interface (ADR-4) limits the merge work to internal plumbing.
+Upstream PR anomalyco/blood#2225 sits on pre-v0.0.28 ancestor 00a6106df (prior to commit 458748c05 / #9513, which deleted target_contract.blood and introduced v0.0.28's closed TargetSpec ADT) and is currently unmerged and conflicting against upstream dev. Before merging a freestanding x86-64 target upstream, anomalyco/blood may still revise the public names, manifest fields, or internal TargetSpec plumbing, requiring reconciliation during a future sync/upstream-v* merge. Matching PR #2225's reviewed public interface (ADR-4) on top of v0.0.28's TargetSpec minimizes likely drift.

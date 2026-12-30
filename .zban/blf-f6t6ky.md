@@ -27,7 +27,7 @@ Intended outcome: compiling non-trapping freestanding Blood code for `x86_64-unk
 
 In scope:
 - Strip eager hosted `std.rt.*` roots from the `x86_64-unknown-none` emit closure while preserving host-side compile-time evaluation and `@derive` execution.
-- Replace the hosted Linux/POSIX unit runtime path on `x86_64-unknown-none` with a 64-bit freestanding runtime unit that declares zero Linux, POSIX, or libc symbols, zero `pthread_*` stubs, and zero `@llvm.global_ctors` initializers.
+- Replace the hosted Linux/POSIX unit runtime path on `x86_64-unknown-none` (`compiler/llvm/llvm_unit_rt.blood:416-431` and related globals) with a 64-bit freestanding runtime unit that declares zero Linux, POSIX, or libc symbols, zero `pthread_*` stubs, zero `@llvm.global_ctors` initializers, and zero `thread_local` globals or `@llvm.threadlocal.address.p0` accesses.
 - Fail closed at compile time when freestanding code reaches hosted `std.sys.*` default layers, `fails { std.os.Errno }`, or heap allocation without a provided allocator/page source.
 - Ensure capture-free `fn(...)`, `extern service` calls, fixed arrays, slices, structs, enums, and pure control flow compile cleanly without pulling in hosted string-flush or allocator roots.
 
@@ -51,7 +51,7 @@ Non-goals:
 
 ## Observable acceptance criteria
 
-- Compiling representative freestanding packages (pure arithmetic, structs/enums, slices, capture-free `fn(...)`, `extern service` calls, and packages using `@derive` / `const` evaluation) with `--target x86_64-unknown-none --emit staticlib` produces ELF64 archives with zero undefined references to Linux, POSIX, or libc symbols (`dprintf`, `printf`, `fflush`, `_exit`, `malloc`, `free`, `mmap`, `sigaction`, `environ`, `getauxval`, `pthread_*`, `errno`) and zero `.init_array` / `@llvm.global_ctors` host initializers.
+- Compiling representative freestanding packages (pure arithmetic, structs/enums, slices, capture-free `fn(...)`, `extern service` calls, and packages using `@derive` / `const` evaluation) with `--target x86_64-unknown-none --emit staticlib` produces ELF64 archives with zero undefined references to Linux, POSIX, or libc symbols (`dprintf`, `printf`, `fflush`, `_exit`, `malloc`, `free`, `mmap`, `sigaction`, `environ`, `getauxval`, `pthread_*`, `errno`), zero `.init_array` / `@llvm.global_ctors` host initializers, and zero `thread_local` / `@llvm.threadlocal.address.p0` TLS globals in the emitted bare runtime unit.
 - Attempting to use hosted `std.sys.*` default layers, `fails { std.os.Errno }`, or heap allocation on `x86_64-unknown-none` fails closed with a clear compile-time diagnostic instead of emitting undefined host symbols.
 - `wasm32-unknown-unknown` freestanding tests and hosted Linux tests pass unchanged.
 

@@ -35,7 +35,7 @@ Intended outcome: `x86_64-unknown-none` generates kernel-safe x86-64 machine cod
 In scope:
 - Default CPU and feature policy for `x86_64-unknown-none`: general-purpose x86-64 baseline with no implicit SSE/SSE2/AVX/AVX2/AVX-512/MMX/x87 usage and scalar/software crypto with no `cpuid` dispatch, reusing `compiler/codegen/simd_target.blood`.
 - Red-zone discipline: emit `noredzone` function attribute in LLVM IR and pass `-mno-red-zone` when compiling objects for `x86_64-unknown-none` across user, glue, and runtime units.
-- Zero implicit TLS: prevent emission of `@llvm.threadlocal.address.p0` / `thread_local` globals (`%fs:`/`%gs:`) in freestanding x86-64 units and fail closed if a freestanding build attempts to reference a thread-local runtime global.
+- Zero implicit TLS in user and glue codegen: prevent emission of `@llvm.threadlocal.address.p0` / `thread_local` globals (`%fs:`/`%gs:`) across emitted user and glue LLVM units for `x86_64-unknown-none`, and fail closed if a freestanding user unit attempts to read a runtime TLS symbol. (Eliminating the interim hosted unit runtime's own TLS globals at `compiler/llvm/llvm_unit_rt.blood:416-431` is owned by `blf-f6t6ky`; `blf-3ra6pj` verifies zero TLS across the full linked output once both `blf-f6t6ky` and `blf-4v90gy` land.)
 - Stack, preemption, and driver flags: audit and configure `unit_stack_probe_attrs`, `-ffreestanding`, `-fno-stack-protector`, unwind tables, preemption checks, and ELF PIC/code-model flags for `x86_64-unknown-none`.
 - Cache-key soundness: include freestanding codegen attributes/flags in `TargetCpuAttrs`, `ObjOptions`, `StageIds`, and object cache keys so hosted and freestanding objects never collide.
 
@@ -62,8 +62,8 @@ Non-goals:
 ## Observable acceptance criteria
 
 - Compiling freestanding Blood functions (including leaf functions with small local buffers that normally use the x86-64 red-zone, byte-copy/struct-init loops that LLVM normally auto-vectorizes with SSE/AVX, hashing/CRC/crypto helpers, and `extern service` calls) for `x86_64-unknown-none` in both `--dev` and `--release` without setting `BLOOD_CPU`:
-  - Emits `noredzone` on every defined function in LLVM IR and produces zero negative `%rsp` red-zone accesses in compiled ELF64 object disassembly.
-  - Produces zero vector, x87, FP-state, `cpuid`, `%fs:`/`%gs:` TLS, `syscall`, `sysret`, or `(bad)` instructions in compiled ELF64 object disassembly.
+  - Emits `noredzone` on every defined function in user and glue LLVM IR and produces zero negative `%rsp` red-zone accesses in the compiled user and glue ELF64 object disassembly (also applies `noredzone` and general-regs-only attributes to the runtime unit compiler flags/attributes).
+  - Produces zero vector, x87, FP-state, `cpuid`, `%fs:`/`%gs:` TLS, `syscall`, `sysret`, or `(bad)` instructions in compiled user and glue ELF64 object disassembly (runtime-unit TLS removal is independently owned by `blf-f6t6ky`, and full-archive/linked verification runs in `blf-3ra6pj`).
   - Produces zero OS-dependent stack-protector (`__stack_chk_fail`) or unsafe host-stack references.
 - Hosted `x86_64-unknown-linux-gnu` builds still default to `x86-64-v3` with unchanged attributes and object cache keys.
 

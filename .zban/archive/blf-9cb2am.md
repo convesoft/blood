@@ -25,7 +25,7 @@ Scope:
 
 - Indexing `compiler/**/*.blood` in `.mara/config.toml` or placing `@mara` comments in upstream compiler files (rejected in `ADR-6` to preserve small upstream merge deltas per `ADR-1`).
 - Adding a meta-requirement `REQ-FREESTANDING-VERIFY` duplicating the behavioral requirements (omitted per `mara-docs-layout`; `blf-3ra6pj` and `blf-n3nk5x` supply `@mara verifies` for `REQ-FREESTANDING-*`).
-- Cherry-picking upstream PR `anomalyco/blood#2225` directly onto v0.0.28 (incompatible due to post-v0.0.28 `target_contract.blood`; documented in `ADR-4` and `RISK-UPSTREAM-TARGET-DRIFT`).
+- Cherry-picking upstream PR `anomalyco/blood#2225` directly onto v0.0.28 (PR #2225 is based on pre-v0.0.28 ancestor `00a6106df` before commit `458748c05` / `#9513` deleted `target_contract.blood` and introduced `v0.0.28`'s closed `TargetSpec`, and is `CONFLICTING` on upstream `dev`; documented in `ADR-4` and `RISK-UPSTREAM-TARGET-DRIFT`).
 - Adding bare-metal `--emit exe` linking or Krona-specific UEFI/Bor-ABI/linker-script policies to `blood` (excluded in `ADR-5`).
 
 ### Verification
