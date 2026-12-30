@@ -1,0 +1,822 @@
+/// Pure-Blood runner for `convesoft/blood` `dev.toml` commands.
+/// Resolves the pinned seed from `.github/release/seed.json` and a safe Clang driver
+/// without mutating `~/.blood/default` or system binaries.
+namespace blood_fork
+
+pub const LLVM_VERSION: str = "23.1.8"
+pub const LLVM_LINUX_X64_ARCHIVE: str = "LLVM-23.1.8-Linux-X64.tar.zst"
+pub const LLVM_LINUX_X64_URL: str = "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.8/LLVM-23.1.8-Linux-X64.tar.zst"
+pub const LLVM_LINUX_X64_SHA256: str = "d14d3b1a4aa77813d489e79ea27c9dd8f9d560f6be416ece307dffaf8e3a4c0b"
+
+/// Parsed seed pin from `.github/release/seed.json`.
+@derive(std.Eq)
+pub struct SeedPin {
+    pub tag: str,
+    pub sha256: str,
+}
+
+/// Parsed `(major, minor, patch)` version from `clang --version`.
+@derive(Copy, std.Eq)
+pub struct ClangVersion {
+    pub major: u64,
+    pub minor: u64,
+    pub patch: u64,
+    pub is_apple: bool,
+}
+
+/// Where a candidate Clang binary came from.
+@derive(Copy, std.Eq)
+pub enum ClangSource {
+    ExplicitEnv,
+    ScopedCache,
+    HostPath,
+}
+
+/// One probed Clang driver candidate.
+@derive(std.Eq)
+pub struct ClangCandidate {
+    pub path: str,
+    pub source: ClangSource,
+    pub banner: str,
+}
+
+/// Target selection for `dev test` argument routing.
+@derive(std.Eq)
+pub enum TestTarget {
+    DefaultSuite,
+    ForkPackage { args: Vec<str> },
+    Workspace { args: Vec<str> },
+}
+
+priv fn is_ascii_digit(c: u8) -> bool {
+    c >= '0' && c <= '9'
+}
+
+priv fn is_lower_hex(c: u8) -> bool {
+    (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+}
+
+priv fn is_valid_sha256(s: str) -> bool {
+    let b: [u8] = s
+    if b.len() != 64u64 { return false }
+    for c in b {
+        if !is_lower_hex(c) { return false }
+    }
+    true
+}
+
+/// Parses `.github/release/seed.json` for `platform` and validates tag and SHA-256 format.
+/// @mara implements REQ-FORK-TOOLCHAIN
+pub fn parse_seed_pin(json_text: str, platform: str) -> Result<SeedPin, str> {
+    let cur: std.json.Cursor = std.json.Cursor.new(json_text)
+    let tag: str = try {
+        cur.field("tag")?.as_str()?
+    } catch {
+        std.json.Bad { .. } => return .Err("seed.json: missing or invalid string field 'tag'"),
+    }
+    if !tag.starts_with("v") || tag.len() < 2u64 {
+        return .Err("seed.json: invalid tag '${tag}'")
+    }
+    let sha_obj: std.json.Cursor = try {
+        cur.field("sha256")?
+    } catch {
+        std.json.Bad { .. } => return .Err("seed.json: missing object field 'sha256'"),
+    }
+    let sha256: str = try {
+        sha_obj.field(platform)?.as_str()?
+    } catch {
+        std.json.Bad { .. } => return .Err("seed.json: missing sha256 entry for platform '${platform}'"),
+    }
+    if !is_valid_sha256(sha256) {
+        return .Err("seed.json: invalid sha256 for platform '${platform}'")
+    }
+    .Ok(SeedPin { tag, sha256 })
+}
+
+priv fn parse_u64_at(s: str, mut at: u64) -> Option<u64> {
+    let b: [u8] = s
+    let start: u64 = at
+    let val: u64 = 0u64
+    while at < b.len() && is_ascii_digit(b[at]) {
+        val = val * 10u64 + (b[at] - '0').to_u64()
+        at += 1u64
+    }
+    if at == start { .None } else { .Some(val) }
+}
+
+/// Parses `(major, minor, patch, is_apple)` from the first line of `clang --version`.
+/// @mara implements REQ-FORK-TOOLCHAIN
+pub fn parse_clang_version(banner: str) -> Option<ClangVersion> {
+    let is_apple: bool = banner.contains("Apple clang")
+    let marker: str = "clang version "
+    let pos: u64 = try {
+        std.text.find(banner, marker)?
+    } catch {
+        NotFound {} => return .None,
+    }
+    let at: u64 = pos + marker.len()
+    let major: u64 = parse_u64_at(banner, mut at) ?? return .None
+    if at >= banner.len() || banner.byte(at) != '.' { return .None }
+    at += 1u64
+    let minor: u64 = parse_u64_at(banner, mut at) ?? return .None
+    if at >= banner.len() || banner.byte(at) != '.' { return .None }
+    at += 1u64
+    let patch: u64 = parse_u64_at(banner, mut at) ?? return .None
+    .Some(ClangVersion { major, minor, patch, is_apple })
+}
+
+/// True when `v` is an upstream (non-Apple) Clang release affected by the LLVM 23.1.0..=23.1.6
+/// `-O2`/`-O3` loop-vectorization miscompile (upstream PR #9336).
+/// @mara implements REQ-FORK-TOOLCHAIN
+pub fn is_broken_clang_23(v: ClangVersion) -> bool {
+    !v.is_apple && v.major == 23u64 && v.minor == 1u64 && v.patch <= 6u64
+}
+
+/// Selects a safe Clang driver from `candidates` (`ExplicitEnv` > `ScopedCache` > `HostPath`).
+/// Refuses Clang 23.1.0..=23.1.6 drivers and drivers below Clang 16 unless `allow_broken` is true.
+/// @mara implements REQ-FORK-TOOLCHAIN
+pub fn select_clang_driver(candidates: [ClangCandidate], allow_broken: bool) -> Result<str, str> {
+    let broken_seen: Option<str> = .None
+    for cand in candidates {
+        if cand.source is .ExplicitEnv {
+            let .Some(ver) = parse_clang_version(cand.banner) else {
+                return .Err("BLOOD_CC '${cand.path}' did not report a recognizable clang version banner")
+            }
+            if ver.major < 16u64 {
+                return .Err("BLOOD_CC '${cand.path}' is Clang ${ver.major}.${ver.minor}.${ver.patch}; Blood requires Clang 16+")
+            }
+            if is_broken_clang_23(ver) && !allow_broken {
+                return .Err("BLOOD_CC '${cand.path}' is Clang ${ver.major}.${ver.minor}.${ver.patch} (affected by LLVM 23.1.0..=23.1.6 loop-vectorization miscompile); unset BLOOD_CC to use the scoped Clang ${LLVM_VERSION} driver or set BLOOD_FORK_ALLOW_BROKEN_CLANG=1")
+            }
+            return .Ok(cand.path.clone())
+        }
+    }
+    for source in [ClangSource.ScopedCache, ClangSource.HostPath] {
+        for cand in candidates {
+            if !(cand.source == source) { continue }
+            let .Some(ver) = parse_clang_version(cand.banner) else { continue }
+            if ver.major < 16u64 { continue }
+            if is_broken_clang_23(ver) && !allow_broken {
+                if broken_seen is .None {
+                    broken_seen = .Some("${cand.path} (Clang ${ver.major}.${ver.minor}.${ver.patch})")
+                }
+                continue
+            }
+            return .Ok(cand.path.clone())
+        }
+    }
+    if broken_seen is .Some(desc) {
+        return .Err("only broken Clang driver found: ${desc}; run `dev setup` to cache Clang ${LLVM_VERSION} under XDG_CACHE_HOME/blood-fork")
+    }
+    .Err("no usable Clang 16+ driver found; run `dev setup` or set BLOOD_CC")
+}
+
+/// Resolves the fork cache directory (`$XDG_CACHE_HOME/blood-fork`, else `$HOME/.cache/blood-fork`).
+/// @mara implements REQ-FORK-TOOLCHAIN
+pub fn resolve_cache_root(xdg_cache: Option<str>, home: Option<str>) -> Result<str, str> {
+    if xdg_cache is .Some(x) && x.len() > 0u64 {
+        return .Ok("${x}/blood-fork")
+    }
+    if home is .Some(h) && h.len() > 0u64 {
+        return .Ok("${h}/.cache/blood-fork")
+    }
+    .Err("neither XDG_CACHE_HOME nor HOME is set")
+}
+
+/// Resolves a disk-backed temporary root, never hardcoding `/tmp`.
+pub fn resolve_temp_root(tmpdir: Option<str>, home: Option<str>) -> Result<str, str> {
+    if tmpdir is .Some(t) && t.len() > 0u64
+        && t != "/tmp" && !t.starts_with("/tmp/")
+        && t != "/dev/shm" && !t.starts_with("/dev/shm/")
+    {
+        return .Ok(t.clone())
+    }
+    if home is .Some(h) && h.len() > 0u64 {
+        return .Ok("${h}/.tmp")
+    }
+    .Err("no writable disk-backed TMPDIR or HOME available")
+}
+
+/// Maps `(os, arch)` to the platform key used in `.github/release/seed.json`.
+pub fn seed_platform_for(os_name: str, arch_name: str) -> Result<str, str> {
+    if os_name == "linux" && arch_name == "x86_64" { return .Ok("linux-x86_64") }
+    if os_name == "linux" && (arch_name == "aarch64" || arch_name == "arm64") { return .Ok("linux-arm64") }
+    if os_name == "macos" && (arch_name == "aarch64" || arch_name == "arm64") { return .Ok("macos-arm64") }
+    .Err("unsupported host platform for fork seed: ${os_name}/${arch_name}")
+}
+
+/// Returns true when `version_output` (`blood --version`) matches `tag` (such as `"v0.0.27"`).
+/// @mara implements REQ-FORK-TOOLCHAIN
+pub fn seed_version_matches_tag(version_output: str, tag: str) -> bool {
+    if !tag.starts_with("v") || tag.len() < 2u64 { return false }
+    let want: str = "blood ${tag[1u64..tag.len()]}"
+    let trimmed: str = std.text.trim(version_output)
+    if !trimmed.starts_with(want) { return false }
+    if trimmed.len() == want.len() { return true }
+    let next: u8 = trimmed.byte(want.len())
+    next == ' ' || next == '\t' || next == '\n' || next == '\r'
+}
+
+/// Returns true only when `bfork setup` should download the scoped LLVM toolchain.
+/// Explicit `BLOOD_CC` overrides must fail fast instead of mutating the shared cache.
+/// @mara implements REQ-FORK-TOOLCHAIN
+priv fn should_download_scoped_llvm(has_explicit_env: bool, resolve_ok: bool) -> bool {
+    !resolve_ok && !has_explicit_env
+}
+
+priv fn test_flag_takes_value(flag: str) -> bool {
+    flag == "-k" || flag == "--tag" || flag == "--skip-tag"
+        || flag == "--seed" || flag == "--seeds" || flag == "--fuzz"
+        || flag == "--replay" || flag == "--trials" || flag == "--shrink-probes"
+        || flag == "--engine" || flag == "--timeout" || flag == "--slowest"
+        || flag == "--db" || flag == "--slot" || flag == "--store-branch"
+        || flag == "--color" || flag == "--format" || flag == "--self-profile-trace"
+}
+
+priv fn fork_relative_target(path: str) -> str {
+    if path == "tools/fork" { return "." }
+    let rest: str = path[11u64..path.len()].clone()
+    let start: u64 = 0u64
+    while start < rest.len() && rest.byte(start) == '/' { start += 1u64 }
+    let end: u64 = rest.len()
+    while end > start && rest.byte(end - 1u64) == '/' { end -= 1u64 }
+    if start >= end { "." } else { rest[start..end].clone() }
+}
+
+/// Routes `dev test` arguments to either the standalone `tools/fork` package or the main workspace,
+/// keeping flags intact and rejecting mixed targets in one invocation.
+pub fn route_test_args(args: [str]) -> Result<TestTarget, str> {
+    if args.len() == 0u64 { return .Ok(.DefaultSuite) }
+    let has_fork: bool = false
+    let has_workspace: bool = false
+    let mapped_fork: Vec<str> = []
+    let raw_ws: Vec<str> = []
+    let after_dd: bool = false
+    let expect_val: bool = false
+    for a in args {
+        raw_ws.push(a.clone())
+        if expect_val {
+            mapped_fork.push(a.clone())
+            expect_val = false
+            continue
+        }
+        if !after_dd && a == "--" {
+            after_dd = true
+            mapped_fork.push(a.clone())
+            continue
+        }
+        if !after_dd && a.starts_with("-") {
+            mapped_fork.push(a.clone())
+            if !a.contains("=") && test_flag_takes_value(a) {
+                expect_val = true
+            }
+            continue
+        }
+        if is_fork_tool_path(a) {
+            has_fork = true
+            mapped_fork.push(fork_relative_target(a))
+        } else {
+            has_workspace = true
+            mapped_fork.push(a.clone())
+        }
+    }
+    if has_fork && has_workspace {
+        return .Err("cannot mix tools/fork/ and workspace test targets in one `dev test` call")
+    }
+    if has_fork {
+        return .Ok(.ForkPackage { args: move mapped_fork })
+    }
+    .Ok(.Workspace { args: move raw_ws })
+}
+
+/// Directory for the scoped Clang 23.1.8 toolchain under `cache_root`.
+pub fn llvm_cache_dir(cache_root: str) -> str {
+    "${cache_root}/llvm-${LLVM_VERSION}"
+}
+
+/// Returns true when `path` is a fork-local Blood source or test path under `tools/fork`.
+pub fn is_fork_tool_path(path: str) -> bool {
+    path == "tools/fork" || path.starts_with("tools/fork/")
+}
+
+/// Extracts changed `.blood` files under `std/`, `compiler/`, `pkg/`, or `apps/` from `git diff --name-only`.
+pub fn filter_changed_workspace_blood(lines: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for raw in lines {
+        let p: str = std.text.trim(raw)
+        if !p.ends_with(".blood") { continue }
+        if p.starts_with("std/") || p.starts_with("compiler/") || p.starts_with("pkg/") || p.starts_with("apps/") {
+            out.push(p)
+        }
+    }
+    out
+}
+
+priv fn exit_u8(st: std.sys.Exit) -> u8 {
+    match st {
+        .Code { code } => code,
+        .Signal { number } => {
+            let n: u64 = 128u64 + number.to_u64()
+            if n > 255u64 { 255u8 } else { n.to_u8() }
+        },
+        .Unknown => 1u8,
+    }
+}
+
+priv fn run_capture(program: str, args: [str], cwd: str) -> Result<std.sys.Output, str> needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    if cwd.len() > 0u64 { std.sys.in_dir(mut cmd, cwd) }
+    try {
+        .Ok(std.sys.Process.run_status(cmd)?)
+    } catch {
+        std.sys.IoError { kind, path } => .Err("failed to run ${program} (${path}): ${kind}"),
+    }
+}
+
+priv fn run_inherit(program: str, args: [str], cwd: str) -> Result<u8, str> needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    if cwd.len() > 0u64 { std.sys.in_dir(mut cmd, cwd) }
+    cmd.stdout = std.sys.Stream.Inherit
+    cmd.stderr = std.sys.Stream.Inherit
+    try {
+        let out: std.sys.Output = std.sys.Process.run_status(cmd)?
+        .Ok(exit_u8(out.status))
+    } catch {
+        std.sys.IoError { kind, path } => .Err("failed to run ${program} (${path}): ${kind}"),
+    }
+}
+
+priv fn run_with_env_inherit(env_pairs: [str], program: str, args: [str], cwd: str) -> Result<u8, str> needs { std.sys.Process } {
+    let full: Vec<str> = []
+    for kv in env_pairs { full.push(kv.clone()) }
+    full.push(program.clone())
+    for a in args { full.push(a.clone()) }
+    run_inherit("env", full.view_of(), cwd)
+}
+
+priv fn host_platform() -> Result<str, str> needs { std.sys.Process } {
+    let u: std.sys.Output = run_capture("uname", ["-sm"], "")?
+    if exit_u8(u.status) != 0u8 { return .Err("uname -sm failed") }
+    let line: str = std.text.trim(u.stdout)
+    if line == "Linux x86_64" { return seed_platform_for("linux", "x86_64") }
+    if line == "Linux aarch64" { return seed_platform_for("linux", "aarch64") }
+    if line == "Darwin arm64" { return seed_platform_for("macos", "aarch64") }
+    .Err("unsupported uname -sm platform: '${line}'")
+}
+
+priv fn repo_root() -> Result<str, str> needs { std.sys.Process } {
+    let out: std.sys.Output = run_capture("git", ["rev-parse", "--show-toplevel"], "")?
+    if exit_u8(out.status) != 0u8 { return .Err("not inside a git repository") }
+    let top: str = std.text.trim(out.stdout)
+    if top.len() == 0u64 { return .Err("git rev-parse --show-toplevel returned empty path") }
+    .Ok(top)
+}
+
+priv fn probe_clang(path: str) -> Option<str> needs { std.sys.Process } {
+    let res: Result<std.sys.Output, str> = run_capture(path, ["--version"], "")
+    match res {
+        .Ok(out) => {
+            if exit_u8(out.status) == 0u8 && out.stdout.len() > 0u64 {
+                .Some(out.stdout)
+            } else {
+                .None
+            }
+        },
+        .Err(_) => .None,
+    }
+}
+
+priv fn file_exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+}
+
+priv fn probe_seed_version(path: str) -> Option<str> needs { std.sys.Process } {
+    let res: Result<std.sys.Output, str> = run_capture(path, ["--version"], "")
+    match res {
+        .Ok(out) => {
+            if exit_u8(out.status) == 0u8 && out.stdout.len() > 0u64 {
+                .Some(std.text.trim(out.stdout))
+            } else {
+                .None
+            }
+        },
+        .Err(_) => .None,
+    }
+}
+
+priv fn resolve_seed_blood(root: str, cache_root: str) -> Result<str, str> needs { std.sys.Fs, std.sys.Process } {
+    let platform: str = host_platform()?
+    let manifest: str = try {
+        std.sys.Fs.read_text("${root}/.github/release/seed.json")?
+    } catch {
+        std.sys.IoError { kind, path } => return .Err("cannot read ${path}: ${kind}"),
+        std.Malformed { .. } => return .Err("seed.json is not valid UTF-8"),
+    }
+    let pin: SeedPin = parse_seed_pin(manifest, platform)?
+    let local_seed: str = "${root}/target/fork/seed/blood"
+    if file_exists(local_seed) {
+        let got: str = probe_seed_version(local_seed) ?? "<unreadable>"
+        if seed_version_matches_tag(got, pin.tag) {
+            return .Ok(local_seed)
+        }
+        return .Err("seed at ${local_seed} is '${got}', but .github/release/seed.json pins ${pin.tag}; run `dev setup` to refresh the seed")
+    }
+    let cached_seed: str = "${cache_root}/seed-${pin.tag}/blood"
+    if file_exists(cached_seed) {
+        let got: str = probe_seed_version(cached_seed) ?? "<unreadable>"
+        if seed_version_matches_tag(got, pin.tag) {
+            return .Ok(cached_seed)
+        }
+        return .Err("cached seed at ${cached_seed} is '${got}', expected ${pin.tag}; run `dev setup`")
+    }
+    .Err("pinned seed blood (${pin.tag}) not found at ${local_seed}; run `dev setup` first")
+}
+
+priv fn resolve_safe_clang(cache_root: str) -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let allow_broken: bool = std.sys.Env.var("BLOOD_FORK_ALLOW_BROKEN_CLANG") is .Some(v) && v == "1"
+    let cands: Vec<ClangCandidate> = []
+    if std.sys.Env.var("BLOOD_CC") is .Some(cc) && cc.len() > 0u64 {
+        let banner: str = probe_clang(cc) ?? ""
+        cands.push(ClangCandidate { path: cc, source: ClangSource.ExplicitEnv, banner })
+    }
+    let scoped: str = "${llvm_cache_dir(cache_root)}/bin/clang"
+    if file_exists(scoped) {
+        if probe_clang(scoped) is .Some(banner) {
+            cands.push(ClangCandidate { path: scoped, source: ClangSource.ScopedCache, banner })
+        }
+    }
+    if std.sys.which("clang", std.sys.WhichMode.AllowScripts) is .Some(host_cc) {
+        if probe_clang(host_cc) is .Some(banner) {
+            cands.push(ClangCandidate { path: host_cc, source: ClangSource.HostPath, banner })
+        }
+    }
+    select_clang_driver(cands.view_of(), allow_broken)
+}
+
+priv fn make_scratch_dir() -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let base: str = resolve_temp_root(std.sys.Env.var("TMPDIR"), std.sys.Env.var("HOME"))?
+    try {
+        std.sys.Fs.make_dir_all(base)?
+    } catch {
+        std.sys.IoError { kind, path } => return .Err("cannot create temp dir ${path}: ${kind}"),
+    }
+    let mk: std.sys.Output = run_capture("mktemp", ["-d", "${base}/agent.XXXXXXXX"], "")?
+    if exit_u8(mk.status) != 0u8 { return .Err("mktemp failed: ${std.text.trim(mk.stderr)}") }
+    .Ok(std.text.trim(mk.stdout))
+}
+
+priv fn rm_rf(path: str) needs { std.sys.Process } {
+    let _ = run_capture("rm", ["-rf", "--", path.clone()], "")
+}
+
+priv fn ensure_scoped_llvm(cache_root: str) -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let has_explicit_env: bool = std.sys.Env.var("BLOOD_CC") is .Some(v) && v.len() > 0u64
+    let initial: Result<str, str> = resolve_safe_clang(cache_root)
+    match initial {
+        .Ok(cc) => return .Ok(cc),
+        .Err(err) => {
+            if !should_download_scoped_llvm(has_explicit_env, false) {
+                return .Err(err)
+            }
+        },
+    }
+    let platform: str = host_platform()?
+    if platform != "linux-x86_64" {
+        return .Err("scoped LLVM ${LLVM_VERSION} auto-download is configured for linux-x86_64 only; set BLOOD_CC to a safe Clang 16+ driver")
+    }
+    try {
+        std.sys.Fs.make_dir_all(cache_root)?
+    } catch {
+        std.sys.IoError { kind, path } => return .Err("cannot create ${path}: ${kind}"),
+    }
+    let dest: str = llvm_cache_dir(cache_root)
+    // Serialize installation through Blood's sibling sentinel lock so concurrent `dev setup`
+    // runs never delete or nest into a live LLVM cache.
+    let lock: std.sys.Fs.Lock = try {
+        std.sys.Fs.lock_path(dest, .Exclusive)?
+    } catch {
+        std.sys.IoError { kind, path } => return .Err("cannot lock ${path}: ${kind}"),
+    }
+    defer std.sys.Fs.Lock.release(move lock)
+
+    if resolve_safe_clang(cache_root) is .Ok(cc) {
+        return .Ok(cc)
+    }
+    let scratch: str = make_scratch_dir()?
+    let tarball: str = "${scratch}/${LLVM_LINUX_X64_ARCHIVE}"
+    let pid: u32 = std.sys.Process.pid()
+    let stage: str = "${cache_root}/.llvm-${LLVM_VERSION}.stage.${pid}"
+    rm_rf(stage)
+    std.sys.Stdio.eprintln("bfork: downloading ${LLVM_LINUX_X64_ARCHIVE} into ${dest}")
+    let dl_rc: u8 = run_inherit("curl", ["-fsSL", "--retry", "3", "--retry-delay", "2", "-o", tarball.clone(), LLVM_LINUX_X64_URL.clone()], "")?
+    if dl_rc != 0u8 {
+        rm_rf(scratch)
+        return .Err("curl failed to download ${LLVM_LINUX_X64_URL}")
+    }
+    let sha_out: std.sys.Output = run_capture("sha256sum", [tarball.clone()], "")?
+    if exit_u8(sha_out.status) != 0u8 {
+        rm_rf(scratch)
+        return .Err("sha256sum failed on ${tarball}")
+    }
+    let got_parts: Vec<str> = std.text.trim(sha_out.stdout).split(" ")
+    let got_sha: str = if got_parts.len() > 0u64 { got_parts[0u64].clone() } else { "" }
+    if got_sha != LLVM_LINUX_X64_SHA256 {
+        rm_rf(scratch)
+        return .Err("SHA-256 mismatch for ${LLVM_LINUX_X64_ARCHIVE}: got '${got_sha}', expected '${LLVM_LINUX_X64_SHA256}'")
+    }
+    try {
+        std.sys.Fs.make_dir_all(stage)?
+    } catch {
+        std.sys.IoError { kind, path } => {
+            rm_rf(scratch)
+            return .Err("cannot create ${path}: ${kind}")
+        },
+    }
+    let untar_rc: u8 = run_inherit("tar", ["-I", "zstd --long=31", "-xf", tarball.clone(), "--strip-components=1", "-C", stage.clone()], "")?
+    rm_rf(scratch)
+    if untar_rc != 0u8 {
+        rm_rf(stage)
+        return .Err("tar extraction failed for ${LLVM_LINUX_X64_ARCHIVE}")
+    }
+    let stale: str = "${cache_root}/.llvm-${LLVM_VERSION}.stale.${pid}"
+    let moved_stale: bool = false
+    if file_exists(dest) {
+        rm_rf(stale)
+        let mv_old_rc: u8 = run_inherit("mv", ["-T", dest.clone(), stale.clone()], "")?
+        if mv_old_rc != 0u8 {
+            rm_rf(stage)
+            return .Err("failed to move unusable cache ${dest} aside before replacing it")
+        }
+        moved_stale = true
+    }
+    let mv_rc: u8 = run_inherit("mv", ["-T", stage.clone(), dest.clone()], "")?
+    if mv_rc != 0u8 {
+        rm_rf(stage)
+        if moved_stale {
+            let _ = run_capture("mv", ["-T", stale.clone(), dest.clone()], "")
+        }
+        return .Err("failed to move extracted LLVM ${LLVM_VERSION} into ${dest}")
+    }
+    if moved_stale { rm_rf(stale) }
+    resolve_safe_clang(cache_root)
+}
+
+priv fn cmd_setup(root: str, cache_root: str) -> Result<u8, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let seed: str = resolve_seed_blood(root, cache_root)?
+    let cc: str = ensure_scoped_llvm(cache_root)?
+    std.sys.Stdio.eprintln("bfork: seed=${seed}")
+    std.sys.Stdio.eprintln("bfork: BLOOD_CC=${cc}")
+    let out_dir: str = "${root}/target/fork"
+    try {
+        std.sys.Fs.make_dir_all(out_dir)?
+    } catch {
+        std.sys.IoError { kind, path } => return .Err("cannot create ${path}: ${kind}"),
+    }
+    let scratch: str = make_scratch_dir()?
+    let bdev_out: str = "${out_dir}/blood-dev"
+    std.sys.Stdio.eprintln("bfork: building ${bdev_out}")
+    let bdev_rc: u8 = run_with_env_inherit(
+        ["BLOOD_CC=${cc}"],
+        "sh",
+        ["${root}/tools/build-bdev.sh", seed.clone(), "${scratch}/bdev-src", "${scratch}/bdev-db", bdev_out.clone(), root.clone()],
+        root,
+    )?
+    rm_rf(scratch)
+    if bdev_rc != 0u8 { return .Ok(bdev_rc) }
+    std.sys.Stdio.eprintln("bfork: staging workspace store")
+    run_with_env_inherit(["BLOOD_CC=${cc}", "BLOOD_STD_STORE=0"], seed, ["load", "--stage-only", "."], root)
+}
+
+priv fn smoke_test_built_blood(root: str, blood_bin: str, cc: str) -> Result<u8, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let ver: std.sys.Output = run_capture(blood_bin, ["--version"], root)?
+    if exit_u8(ver.status) != 0u8 {
+        return .Err("${blood_bin} --version failed: ${std.text.trim(ver.stderr)}")
+    }
+    std.sys.Stdio.eprintln("bfork: built ${std.text.trim(ver.stdout)}")
+    let scratch: str = make_scratch_dir()?
+    let ws_dir: str = "${scratch}/ws"
+    let src_dir: str = "${ws_dir}/smoke"
+    let db_dir: str = "${scratch}/db"
+    let out_bin: str = "${scratch}/smoke_bin"
+    try {
+        std.sys.Fs.make_dir_all(src_dir)?
+        std.sys.write_text("${ws_dir}/workspace.blood", "Workspace { members: [\"std\", \"smoke\"] }\n")?
+        std.sys.write_text("${src_dir}/package.blood", "Package {\n    name: \"smoke\"\n    entry: \"smoke.main\"\n    caps: [.Stdio]\n}\n")?
+        std.sys.write_text("${src_dir}/main.blood", "namespace smoke\n\npub fn main() -> u8 {\n    provide { std.sys.Host } {\n        let _ = std.sys.Stdio.write_out(\"ok\\n\") catch { std.sys.IoError { .. } => () }\n        0u8\n    }\n}\n")?
+    } catch {
+        std.sys.IoError { kind, path } => {
+            rm_rf(scratch)
+            return .Err("cannot write smoke test at ${path}: ${kind}")
+        },
+    }
+    let cp_rc: u8 = run_inherit("cp", ["-R", "${root}/std", "${ws_dir}/std"], root)?
+    if cp_rc != 0u8 {
+        rm_rf(scratch)
+        return .Err("failed to copy std/ into smoke workspace (exit ${cp_rc})")
+    }
+    let build_rc: u8 = run_with_env_inherit(
+        ["BLOOD_CC=${cc}", "BLOOD_STD_STORE=0"],
+        blood_bin,
+        ["--db", db_dir, "build", "--dev", "smoke.main", "-o", out_bin.clone()],
+        ws_dir,
+    )?
+    if build_rc != 0u8 {
+        rm_rf(scratch)
+        return .Err("smoke build with ${blood_bin} failed (exit ${build_rc})")
+    }
+    let run_out: std.sys.Output = match run_capture(out_bin, [], ws_dir) {
+        .Ok(o) => o,
+        .Err(e) => {
+            rm_rf(scratch)
+            return .Err("smoke binary failed to launch: ${e}")
+        },
+    }
+    rm_rf(scratch)
+    let run_rc: u8 = exit_u8(run_out.status)
+    if run_rc != 0u8 || std.text.trim(run_out.stdout) != "ok" {
+        return .Err("smoke binary exited ${run_rc} with stdout '${std.text.trim(run_out.stdout)}'")
+    }
+    std.sys.Stdio.eprintln("bfork: smoke test passed (output: ok)")
+    .Ok(0u8)
+}
+
+priv fn cmd_build(root: str, cache_root: str, args: [str]) -> Result<u8, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let release: bool = false
+    for a in args {
+        if a == "--release" {
+            release = true
+        } else if a == "--dev" {
+            release = false
+        } else {
+            return .Err("unknown build flag: '${a}' (expected --dev or --release)")
+        }
+    }
+    let seed: str = resolve_seed_blood(root, cache_root)?
+    let cc: str = resolve_safe_clang(cache_root)?
+    let out_dir: str = "${root}/target/fork"
+    try {
+        std.sys.Fs.make_dir_all(out_dir)?
+    } catch {
+        std.sys.IoError { kind, path } => return .Err("cannot create ${path}: ${kind}"),
+    }
+    let out_bin: str = if release { "${out_dir}/blood-release" } else { "${out_dir}/blood" }
+    let build_args: Vec<str> = ["build"]
+    if release {
+        build_args.push("--release")
+    } else {
+        build_args.push("--dev")
+    }
+    build_args.push("blood.drive.main")
+    build_args.push("-o")
+    build_args.push(out_bin.clone())
+    let rc: u8 = run_with_env_inherit(["BLOOD_CC=${cc}", "BLOOD_STD_STORE=0"], seed, build_args.view_of(), root)?
+    if rc != 0u8 { return .Ok(rc) }
+    smoke_test_built_blood(root, out_bin, cc)
+}
+
+priv fn run_fork_tool_tests(root: str, seed: str, cc: str, extra: [str]) -> Result<u8, str> needs { std.sys.Process } {
+    let test_args: Vec<str> = ["test"]
+    for a in extra { test_args.push(a.clone()) }
+    run_with_env_inherit(["-u", "BLOOD_STD_STORE", "BLOOD_CC=${cc}"], seed, test_args.view_of(), "${root}/tools/fork")
+}
+
+priv fn cmd_test(root: str, cache_root: str, args: [str]) -> Result<u8, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let seed: str = resolve_seed_blood(root, cache_root)?
+    let cc: str = resolve_safe_clang(cache_root)?
+    match route_test_args(args)? {
+        .DefaultSuite => {
+            let rc1: u8 = run_fork_tool_tests(root, seed, cc, [])?
+            if rc1 != 0u8 { return .Ok(rc1) }
+            run_with_env_inherit(
+                ["BLOOD_CC=${cc}", "BLOOD_STD_STORE=0"],
+                seed,
+                [
+                    "test",
+                    "compiler/drive_core/toolchain/link_toolchain_tests.blood",
+                    "apps/bdev/kaizen/docs_drift_tests.blood",
+                    "apps/bdev/docs_gate_tests.blood",
+                ],
+                root,
+            )
+        },
+        .ForkPackage { args: mapped } => run_fork_tool_tests(root, seed, cc, mapped.view_of()),
+        .Workspace { args: ws_args } => {
+            let pass_args: Vec<str> = ["test"]
+            for a in ws_args { pass_args.push(a.clone()) }
+            run_with_env_inherit(["BLOOD_CC=${cc}", "BLOOD_STD_STORE=0"], seed, pass_args.view_of(), root)
+        },
+    }
+}
+
+priv fn cmd_check(root: str, cache_root: str, args: [str]) -> Result<u8, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let base_ref: str = if std.sys.Env.var("DEV_BASE") is .Some(b) && b.len() > 0u64 { b } else { "origin/main" }
+    let i: u64 = 0u64
+    while i < args.len() {
+        if args[i] == "--base" && i + 1u64 < args.len() {
+            base_ref = args[i + 1u64].clone()
+            i += 2u64
+        } else {
+            return .Err("unknown check argument: '${args[i]}'")
+        }
+    }
+    let seed: str = resolve_seed_blood(root, cache_root)?
+    let cc: str = resolve_safe_clang(cache_root)?
+    let bdev: str = "${root}/target/fork/blood-dev"
+    if !file_exists(bdev) {
+        return .Err("${bdev} not found; run `dev setup` first")
+    }
+    std.sys.Stdio.eprintln("bfork: checking tools/fork")
+    let rc_fc: u8 = run_with_env_inherit(["-u", "BLOOD_STD_STORE", "BLOOD_CC=${cc}"], seed, ["check"], "${root}/tools/fork")?
+    if rc_fc != 0u8 { return .Ok(rc_fc) }
+    let rc_fl: u8 = run_with_env_inherit(["-u", "BLOOD_STD_STORE", "BLOOD_CC=${cc}"], seed, ["lint"], "${root}/tools/fork")?
+    if rc_fl != 0u8 { return .Ok(rc_fl) }
+
+    std.sys.Stdio.eprintln("bfork: running blood-dev kaizen --strict (BASE_REF=${base_ref})")
+    let rc_kz: u8 = run_with_env_inherit(["BASE_REF=${base_ref}"], bdev, ["kaizen", "--strict"], root)?
+    if rc_kz != 0u8 { return .Ok(rc_kz) }
+
+    std.sys.Stdio.eprintln("bfork: running blood-dev ci ratchet-diff --base ${base_ref} --ratchet lint")
+    let scratch: str = make_scratch_dir()?
+    let rc_rd: u8 = run_with_env_inherit(
+        ["BLOOD_CC=${cc}"],
+        bdev,
+        [
+            "ci", "ratchet-diff",
+            "--base", base_ref.clone(),
+            "--ratchet", "lint",
+            "--scope", "std",
+            "--scope", "compiler",
+            "--include-advice",
+            "--blood", seed.clone(),
+            "--db-dir", "${scratch}/ratchet-db",
+        ],
+        root,
+    )?
+    rm_rf(scratch)
+    if rc_rd != 0u8 { return .Ok(rc_rd) }
+
+    let diff_out: std.sys.Output = run_capture("git", ["diff", "--name-only", "--diff-filter=ACMR", base_ref.clone()], root)?
+    if exit_u8(diff_out.status) != 0u8 {
+        return .Err("git diff against '${base_ref}' failed: ${std.text.trim(diff_out.stderr)}")
+    }
+    let changed: Vec<str> = filter_changed_workspace_blood(diff_out.stdout.split("\n").view_of())
+    if changed.len() > 0u64 {
+        std.sys.Stdio.eprintln("bfork: checking ${changed.len()} changed workspace .blood file(s)")
+        let chk_args: Vec<str> = ["check"]
+        let lnt_args: Vec<str> = ["lint"]
+        for f in changed {
+            chk_args.push(f.clone())
+            lnt_args.push(f.clone())
+        }
+        let rc_wc: u8 = run_with_env_inherit(["BLOOD_CC=${cc}", "BLOOD_STD_STORE=0"], seed, chk_args.view_of(), root)?
+        if rc_wc != 0u8 { return .Ok(rc_wc) }
+        let rc_wl: u8 = run_with_env_inherit(["BLOOD_CC=${cc}", "BLOOD_STD_STORE=0"], seed, lnt_args.view_of(), root)?
+        if rc_wl != 0u8 { return .Ok(rc_wl) }
+    }
+    .Ok(0u8)
+}
+
+priv fn usage() -> str {
+    "usage: bfork <setup | build [--dev|--release] | test [ARGS...] | check [--base REF]>"
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let argv: Vec<str> = std.os.args()
+        if argv.len() == 0u64 || argv[0u64] == "-h" || argv[0u64] == "--help" {
+            std.sys.Stdio.eprintln(usage())
+            return if argv.len() == 0u64 { 2u8 } else { 0u8 }
+        }
+        let cmd: str = argv[0u64].clone()
+        let rest: Vec<str> = []
+        for i in 1u64..argv.len() { rest.push(argv[i].clone()) }
+        let res: Result<u8, str> = match repo_root() {
+            .Err(e) => .Err(e),
+            .Ok(root) => match resolve_cache_root(std.sys.Env.var("XDG_CACHE_HOME"), std.sys.Env.var("HOME")) {
+                .Err(e) => .Err(e),
+                .Ok(cache_root) => {
+                    if cmd == "setup" {
+                        cmd_setup(root, cache_root)
+                    } else if cmd == "build" {
+                        cmd_build(root, cache_root, rest.view_of())
+                    } else if cmd == "test" {
+                        cmd_test(root, cache_root, rest.view_of())
+                    } else if cmd == "check" {
+                        cmd_check(root, cache_root, rest.view_of())
+                    } else {
+                        .Err("unknown subcommand '${cmd}'; ${usage()}")
+                    }
+                },
+            },
+        }
+        match res {
+            .Ok(code) => code,
+            .Err(msg) => {
+                std.sys.Stdio.eprintln("bfork: ${msg}")
+                1u8
+            },
+        }
+    }
+}

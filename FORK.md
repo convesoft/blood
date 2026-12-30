@@ -1,0 +1,68 @@
+# convesoft/blood fork
+
+This fork is upstream [Blood](https://github.com/anomalyco/blood) pinned to stable release tags (`v0.0.28` at `c3b7430d145ebedb7248e0b92a86780d14c8c211`) plus freestanding x86-64 compiler work and Increment workflow files. [AGENTS.md](AGENTS.md) still applies. Where this file differs, this file wins for fork work. Fork goals, decisions, and requirements live in [docs/fork/decisions.mara.md](docs/fork/decisions.mara.md) (`GOAL-1`, `ADR-1` to `ADR-3`, `REQ-FORK-TOOLCHAIN`).
+
+## Keep the fork delta small
+
+- Put fork-only workflow, tracking, and helper files in fork-owned paths: `FORK.md`, `dev.toml`, `tools/fork/`, `.zban/`, `.mara/`, and `docs/fork/`.
+- Keep `AGENTS.md` at or below its 8192-byte Kaizen cap (`tools/docs-budget.tsv`). It carries only the single-line `FORK.md` pointer replacing upstream's open-work bullet.
+- Leave upstream `skills/`, `workspace.blood`, `tools/bootstrap-members.txt`, and `.github/workflows/` unchanged.
+- Write new executable repo tooling in Blood under `tools/fork/`, never as new `.sh` or `.py` scripts.
+
+## Remotes, branches, and GitHub safety
+
+- `origin` is `convesoft/blood`. Its default integration branch is `main`, started at exact tag `v0.0.28` (`c3b7430d145ebedb7248e0b92a86780d14c8c211`).
+- `dev` is the untouched upstream mirror. Never commit fork work to `dev`.
+- `upstream` (`anomalyco/blood`) is fetch-only (`git remote set-url --push upstream DISABLED`). Never open a pull request, issue, or comment on `anomalyco/blood`, never push to it, never publish releases, and never enable upstream automation.
+- A fresh clone with both remotes can default `gh` to `upstream`. Run `gh repo set-default convesoft/blood` once per clone, verify `gh repo set-default --view` prints `convesoft/blood` before any GitHub write, and pass `--repo convesoft/blood` to `gh` write commands.
+- When using T3 Code PR tools, pass `repository: "convesoft/blood"` explicitly. Never call `pull_request_create` if `pull_request_list` returns `anomalyco/blood` pull requests; create the pull request with `gh pr create --repo convesoft/blood --base main` and link it with `link_pull_request`.
+
+## Toolchain prerequisites
+
+- The bootstrap seed is pinned in [.github/release/seed.json](.github/release/seed.json) (`v0.0.27` bootstraps `v0.0.28`). `dev setup` fetches and SHA-256-verifies it via `.github/release/seed.sh` into `target/fork/seed/`. `tools/fork/bfork` verifies the seed binary version against `.github/release/seed.json` before running commands. Never change `~/.blood/default`.
+- `dev doctor` checks that `clang` is present on `PATH` so `dev setup` can build `target/fork/bfork` (`--dev`); `tools/fork/bfork` validates the Clang version banner. Upstream Clang `23.1.0` through `23.1.6` has a known `-O2`/`-O3` loop-vectorization miscompile (`anomalyco/blood#9336`). If `PATH` Clang is safe (such as `23.1.8`), `bfork` uses it directly. If host Clang falls in `23.1.0` through `23.1.6`, `dev setup` caches an official SHA-256-verified LLVM `23.1.8` Linux x86-64 toolchain under `$XDG_CACHE_HOME/blood-fork/llvm-23.1.8` (serialized via a sibling lock and atomic `mv -T`) and passes it through `BLOOD_CC` without changing `/usr/bin/clang`. Explicit `BLOOD_CC` overrides are validated and fail fast without touching the shared cache.
+
+## Commands
+
+[dev.toml](dev.toml) declares these commands, and `dev list` prints them. Run `dev setup` once in each fresh worktree. `dev doctor` checks host prerequisites. All heavy commands queue through `dev` per `~/.config/dev/config.toml`.
+
+| Command | Tools and environment | Duration | Tests run | Report format and path |
+| --- | --- | --- | --- | --- |
+| `dev setup` | `bash`, `curl`, `jq`, `tar`, `zstd`. Fetches verified `v0.0.27` seed into `target/fork/seed/`, builds `target/fork/bfork` and `target/fork/blood-dev`, caches scoped Clang `23.1.8`, and stages the workspace store | 16 s warm (add about 25 s on first LLVM 23.1.8 download) | None | Console |
+| `dev build` | Verified seed and scoped Clang `23.1.8`. Builds `blood.drive.main` (`--dev`) to `target/fork/blood` and compiles and runs a disposable smoke package | 1 min 42 s cold, 3 s warm | Smoke package (`smoke.main`) | Console |
+| `dev build --variant release` | Same as `dev build`, optimized release build to `target/fork/blood-release` | 4 min 13 s cold | Smoke package (`smoke.main`) | Console |
+| `dev test` | Verified seed and safe Clang `23.1.8`. Runs `tools/fork/bfork_tests.blood` plus targeted toolchain and doc-gate tests | 7 s cold, under 2 s warm | 11 fork + 62 upstream cases (1 Windows-only skipped) | Console |
+| `dev check` | Verified seed, `target/fork/blood-dev`, and safe Clang `23.1.8`. Runs `blood check`/`lint` on `tools/fork/`, `blood-dev kaizen --strict`, `blood-dev ci ratchet-diff --base origin/main --ratchet lint --scope std --scope compiler --include-advice`, and `blood check`/`lint` on changed workspace `.blood` files | 2 s to 3 s | None | Console |
+| `dev check --variant assumptions` | `zban check` and `mara project validate` | Under 1 s | None | Console |
+| `dev checks` | `check`, `check --variant assumptions`, and `test` (ordered after `check` to avoid Blood store contention) | 4 s warm | 11 fork + 62 upstream cases (1 Windows-only skipped) | Console |
+
+Run one test file with `dev test -- <path>`, for example `dev test -- tools/fork/bfork_tests.blood` or `dev test -- compiler/drive_core/toolchain/link_toolchain_tests.blood`. Future `dev verify freestanding` (`blf-3ra6pj`) and `dev verify krona` (`blf-n3nk5x`) commands are tracked in `.zban/` and will be declared once the freestanding target exists.
+
+## Verification
+
+- Upstream `.github/workflows/` mixes jobs gated to `anomalyco/blood` with ungated jobs (including in `windows.yml`, `bench-receipts.yml`, `deploy-site.yml`, `compiler-release.yml`, and standalone test and release workflows). On `convesoft/blood`, GitHub Actions currently has zero registered workflows and zero runs. Never enable inherited upstream workflows on the fork. After an upstream sync or if workflows are ever registered, run `gh workflow list --repo convesoft/blood` and disable every active upstream workflow. Local `dev checks` and `dev build` are the required verification bar; record their exact commands and results in each pull request.
+- Before handing in a change to code, requirements, or checks, apply Increment's `govern-verification` (`change` scope) against `origin/main` and inspect `mara query view enforcement-map`.
+- For compiler changes, also run the reaching tests (`blood test --list <symbol>`) and upstream's outside judges described in [AGENTS.md](AGENTS.md).
+
+## Work and intent tracking
+
+- **Issues (`zban`):** prefix is `blf` in `.zban/`. Claim or open an issue for non-trivial changes, append proof commands, verdicts, ruled-out approaches, and touched Mara IDs before closing (`--status done`), commit `.zban/` updates with the change, and file follow-ups with `--discovered-from`.
+- **Intent and enforcement (`.mara/`):** lean Mara covers fork-owned behavior only, with documents in `docs/fork/*.mara.md` and code indexing scoped to `tools/fork/**/*.blood`.
+  - Ground before editing fork paths: `mara query view file-grounding --input path=<repo-relative-path>` or `mara query view grounding --id <ID>`, then `mara get <ID>`.
+  - Lock new or changed `GOAL`, `REQ`, and `ADR` items before writing production code (`Draft` until checks pass, then `Accepted`).
+  - Tag fork code and checks with `@mara implements`, `@mara enforces`, or `@mara verifies`. Never strip `@mara` markers.
+  - Validate with `dev check --variant assumptions` before committing.
+
+## Git, upstream sync, review, and hand-in
+
+- Work on a topic branch in a dedicated worktree cut from `origin/main`.
+- Commit style: Conventional Commits (`feat(scope): ...`, `fix(scope): ...`, `chore(fork): ...`). Never force-push `main` or shared branches.
+- Upstream release syncs: recent upstream release tags have diverged. Sync a new stable tag onto `main` through a reviewed `sync/upstream-v*` merge pull request (`--merge`, never rebase), running `dev checks` against `origin/main`. No scheduled sync job runs automatically.
+- Default hand-in: open a pull request on `convesoft/blood` against `main`, ready for review, listing `dev checks` output, `dev build` output when compiler inputs changed, and the review verdict.
+- Review: every pushed pull request head gets an independent review before merge. Exempt: `.zban/`-only changes that neither add nor rescope an issue. Sensitive paths requiring `thermo-nuclear-review`: `dev.toml`, `tools/fork/`, `.github/`, `compiler/codegen/`, `compiler/llvm/`, `compiler/emit/`, `compiler/drive_core/toolchain/`, `compiler/drive_core/target.blood`, and `compiler/link/`.
+- Merging: once required local checks and independent review pass with no open findings, the lead agent squash-merges topic pull requests (and merge-commits `sync/upstream-v*` pull requests) into `convesoft/blood:main` and removes the worktree. Never publish releases.
+- Temporary files: never hardcode `/tmp`. Use disk-backed `$TMPDIR` (else `mkdir -p -m 700 "$HOME/.tmp"` and export `TMPDIR="$HOME/.tmp"`), create scratch directories with `mktemp -d "$TMPDIR/agent.XXXXXXXX"`, prefer `$XDG_RUNTIME_DIR` for Unix sockets, and delete your own temporary files when finished.
+
+## Delegation
+
+Delegation inherits global `AGENTS.md`.

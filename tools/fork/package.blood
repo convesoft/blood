@@ -1,0 +1,8 @@
+/// Standalone fork runner for `convesoft/blood` (`dev.toml` tasks).
+Package {
+    name: "blood_fork"
+    src: "."
+    entry: "blood_fork.main"
+    caps: [.Fs, .Process, .Env, .Stdio, .Clock]
+    test_caps: [.Fs, .Process, .Env, .Stdio, .Clock]
+}

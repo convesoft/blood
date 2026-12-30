@@ -1,0 +1,35 @@
+format = 1
+
+[doctor]
+programs = ["git", "gh", "curl", "jq", "tar", "zstd", "clang", "zban", "mara"]
+
+[setup]
+run = [
+  "bash .github/release/seed.sh linux-x86_64",
+  "env -u BLOOD_STD_STORE -C tools/fork ../../target/fork/seed/blood build --dev -o ../../target/fork/bfork",
+  "target/fork/bfork setup",
+]
+env = { BLOOD_SEED_DIR = "target/fork/seed" }
+
+[task.build]
+run = "target/fork/bfork build"
+
+[task.build.variant.release]
+run = "target/fork/bfork build --release"
+
+[task.test]
+run = "target/fork/bfork test"
+
+[task.test.variant.after-check]
+run = "target/fork/bfork test"
+needs = ["check"]
+
+[task.check]
+run = "target/fork/bfork check"
+
+[task.check.variant.assumptions]
+run = ["zban check", "mara project validate"]
+weight = "light"
+
+[task.checks]
+needs = ["check", { task = "check", variant = "assumptions" }, { task = "test", variant = "after-check" }]
