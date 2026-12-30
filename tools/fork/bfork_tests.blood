@@ -146,4 +146,22 @@ test "route_test_args preserves flags when targeting tools/fork and rejects mixe
         "compiler/drive_core/toolchain/link_toolchain_tests.blood",
     ])
     assert mixed.is_err()
+
+    let tagged: TestTarget = match route_test_args([
+        "--read-only-store", "--list", "--skip-tag", "slow", "tools/fork/bfork_tests.blood",
+    ]) {
+        .Ok(t) => t,
+        .Err(_) => TestTarget.DefaultSuite,
+    }
+    assert tagged == TestTarget.ForkPackage {
+        args: ["--read-only-store", "--list", "--skip-tag", "slow", "bfork_tests.blood"],
+    }
+
+    let trailing: TestTarget = match route_test_args(["--tag", "unit", "tools/fork/"]) {
+        .Ok(t) => t,
+        .Err(_) => TestTarget.DefaultSuite,
+    }
+    assert trailing == TestTarget.ForkPackage {
+        args: ["--tag", "unit", "."],
+    }
 }

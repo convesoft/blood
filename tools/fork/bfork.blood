@@ -225,11 +225,22 @@ priv fn should_download_scoped_llvm(has_explicit_env: bool, resolve_ok: bool) ->
 }
 
 priv fn test_flag_takes_value(flag: str) -> bool {
-    flag == "-k" || flag == "--seed" || flag == "--seeds" || flag == "--fuzz"
+    flag == "-k" || flag == "--tag" || flag == "--skip-tag"
+        || flag == "--seed" || flag == "--seeds" || flag == "--fuzz"
         || flag == "--replay" || flag == "--trials" || flag == "--shrink-probes"
         || flag == "--engine" || flag == "--timeout" || flag == "--slowest"
         || flag == "--db" || flag == "--slot" || flag == "--store-branch"
         || flag == "--color" || flag == "--format" || flag == "--self-profile-trace"
+}
+
+priv fn fork_relative_target(path: str) -> str {
+    if path == "tools/fork" { return "." }
+    let rest: str = path[11u64..path.len()].clone()
+    let start: u64 = 0u64
+    while start < rest.len() && rest.byte(start) == '/' { start += 1u64 }
+    let end: u64 = rest.len()
+    while end > start && rest.byte(end - 1u64) == '/' { end -= 1u64 }
+    if start >= end { "." } else { rest[start..end].clone() }
 }
 
 /// Routes `dev test` arguments to either the standalone `tools/fork` package or the main workspace,
@@ -263,11 +274,7 @@ pub fn route_test_args(args: [str]) -> Result<TestTarget, str> {
         }
         if is_fork_tool_path(a) {
             has_fork = true
-            if a == "tools/fork" {
-                mapped_fork.push(".")
-            } else {
-                mapped_fork.push(a[11u64..a.len()].clone())
-            }
+            mapped_fork.push(fork_relative_target(a))
         } else {
             has_workspace = true
             mapped_fork.push(a.clone())
@@ -485,8 +492,16 @@ priv fn ensure_scoped_llvm(cache_root: str) -> Result<str, str> needs { std.sys.
         std.sys.IoError { kind, path } => return .Err("cannot create ${path}: ${kind}"),
     }
     let dest: str = llvm_cache_dir(cache_root)
-    let dest_clang: str = "${dest}/bin/clang"
-    if file_exists(dest_clang) && resolve_safe_clang(cache_root) is .Ok(cc) {
+    // Serialize installation through Blood's sibling sentinel lock so concurrent `dev setup`
+    // runs never delete or nest into a live LLVM cache.
+    let lock: std.sys.Fs.Lock = try {
+        std.sys.Fs.lock_path(dest, .Exclusive)?
+    } catch {
+        std.sys.IoError { kind, path } => return .Err("cannot lock ${path}: ${kind}"),
+    }
+    defer std.sys.Fs.Lock.release(move lock)
+
+    if resolve_safe_clang(cache_root) is .Ok(cc) {
         return .Ok(cc)
     }
     let scratch: str = make_scratch_dir()?
@@ -525,20 +540,26 @@ priv fn ensure_scoped_llvm(cache_root: str) -> Result<str, str> needs { std.sys.
         rm_rf(stage)
         return .Err("tar extraction failed for ${LLVM_LINUX_X64_ARCHIVE}")
     }
-    // Re-check in case a concurrent setup completed first; never delete a live valid cache.
-    if file_exists(dest_clang) && resolve_safe_clang(cache_root) is .Ok(cc) {
-        rm_rf(stage)
-        return .Ok(cc)
-    }
+    let stale: str = "${cache_root}/.llvm-${LLVM_VERSION}.stale.${pid}"
+    let moved_stale: bool = false
     if file_exists(dest) {
-        rm_rf(dest)
+        rm_rf(stale)
+        let mv_old_rc: u8 = run_inherit("mv", ["-T", dest.clone(), stale.clone()], "")?
+        if mv_old_rc != 0u8 {
+            rm_rf(stage)
+            return .Err("failed to move unusable cache ${dest} aside before replacing it")
+        }
+        moved_stale = true
     }
-    let mv_rc: u8 = run_inherit("mv", [stage.clone(), dest.clone()], "")?
+    let mv_rc: u8 = run_inherit("mv", ["-T", stage.clone(), dest.clone()], "")?
     if mv_rc != 0u8 {
         rm_rf(stage)
-        if resolve_safe_clang(cache_root) is .Ok(cc) { return .Ok(cc) }
+        if moved_stale {
+            let _ = run_capture("mv", ["-T", stale.clone(), dest.clone()], "")
+        }
         return .Err("failed to move extracted LLVM ${LLVM_VERSION} into ${dest}")
     }
+    if moved_stale { rm_rf(stale) }
     resolve_safe_clang(cache_root)
 }
 
