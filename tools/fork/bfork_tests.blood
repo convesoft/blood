@@ -1,0 +1,104 @@
+/// Unit tests for `tools/fork/bfork.blood`.
+namespace blood_fork
+
+/// @mara verifies REQ-FORK-TOOLCHAIN
+test "parse_seed_pin extracts tag and sha256 for host platform" {
+    let raw: str = """
+{
+  "tag": "v0.0.27",
+  "sha256": {
+    "linux-x86_64": "cf8ed8424b7a6bf28425c3464ba9f4d4c005bd0a3c424a14df612ece0e28878a"
+  }
+}
+"""
+    let pin: SeedPin = match parse_seed_pin(raw, "linux-x86_64") {
+        .Ok(p) => p,
+        .Err(e) => { assert false; SeedPin { tag: e, sha256: "" } },
+    }
+    assert pin.tag == "v0.0.27"
+    assert pin.sha256 == "cf8ed8424b7a6bf28425c3464ba9f4d4c005bd0a3c424a14df612ece0e28878a"
+}
+
+/// @mara verifies REQ-FORK-TOOLCHAIN
+test "parse_seed_pin rejects missing platform or malformed sha256" {
+    let missing: Result<SeedPin, str> = parse_seed_pin("{\"tag\":\"v0.0.27\",\"sha256\":{}}", "linux-x86_64")
+    assert missing.is_err()
+    let bad_sha: Result<SeedPin, str> = parse_seed_pin("{\"tag\":\"v0.0.27\",\"sha256\":{\"linux-x86_64\":\"not-hex\"}}", "linux-x86_64")
+    assert bad_sha.is_err()
+}
+
+/// @mara verifies REQ-FORK-TOOLCHAIN
+test "parse_clang_version and is_broken_clang_23 classify 23.1.5 vs 23.1.8 and Apple clang" {
+    let v235: ClangVersion = parse_clang_version("clang version 23.1.5\nTarget: x86_64-pc-linux-gnu") ?? ClangVersion { major: 0u64, minor: 0u64, patch: 0u64, is_apple: false }
+    assert v235.major == 23u64 && v235.minor == 1u64 && v235.patch == 5u64 && !v235.is_apple
+    assert is_broken_clang_23(v235)
+
+    let v238: ClangVersion = parse_clang_version("clang version 23.1.8 (https://github.com/llvm/llvm-project abc)") ?? ClangVersion { major: 0u64, minor: 0u64, patch: 0u64, is_apple: false }
+    assert v238.major == 23u64 && v238.minor == 1u64 && v238.patch == 8u64
+    assert !is_broken_clang_23(v238)
+
+    let apple: ClangVersion = parse_clang_version("Apple clang version 23.1.5 (clang-2300.0.1)") ?? ClangVersion { major: 0u64, minor: 0u64, patch: 0u64, is_apple: false }
+    assert apple.is_apple
+    assert !is_broken_clang_23(apple)
+}
+
+/// @mara verifies REQ-FORK-TOOLCHAIN
+test "select_clang_driver skips broken host 23.1.5 and chooses scoped 23.1.8" {
+    let cands: Vec<ClangCandidate> = [
+        ClangCandidate { path: "/usr/bin/clang", source: ClangSource.HostPath, banner: "clang version 23.1.5" },
+        ClangCandidate { path: "/cache/llvm-23.1.8/bin/clang", source: ClangSource.ScopedCache, banner: "clang version 23.1.8" },
+    ]
+    let chosen: str = match select_clang_driver(cands.view_of(), false) {
+        .Ok(p) => p,
+        .Err(_) => "",
+    }
+    assert chosen == "/cache/llvm-23.1.8/bin/clang"
+}
+
+/// @mara verifies REQ-FORK-TOOLCHAIN
+test "select_clang_driver rejects broken explicit BLOOD_CC unless allowed" {
+    let cands: Vec<ClangCandidate> = [
+        ClangCandidate { path: "/usr/bin/clang", source: ClangSource.ExplicitEnv, banner: "clang version 23.1.5" },
+        ClangCandidate { path: "/cache/llvm-23.1.8/bin/clang", source: ClangSource.ScopedCache, banner: "clang version 23.1.8" },
+    ]
+    assert select_clang_driver(cands.view_of(), false).is_err()
+    let forced: str = match select_clang_driver(cands.view_of(), true) {
+        .Ok(p) => p,
+        .Err(_) => "",
+    }
+    assert forced == "/usr/bin/clang"
+}
+
+/// @mara verifies REQ-FORK-TOOLCHAIN
+test "select_clang_driver fails when only broken host 23.1.5 is available" {
+    let cands: Vec<ClangCandidate> = [
+        ClangCandidate { path: "/usr/bin/clang", source: ClangSource.HostPath, banner: "clang version 23.1.5" },
+    ]
+    assert select_clang_driver(cands.view_of(), false).is_err()
+}
+
+/// @mara verifies REQ-FORK-TOOLCHAIN
+test "resolve_cache_root and resolve_temp_root avoid /tmp and honor XDG_CACHE_HOME" {
+    let c1: str = match resolve_cache_root(.Some("/data/cache"), .Some("/data/user")) { .Ok(v) => v, .Err(_) => "" }
+    assert c1 == "/data/cache/blood-fork"
+    let c2: str = match resolve_cache_root(.None, .Some("/data/user")) { .Ok(v) => v, .Err(_) => "" }
+    assert c2 == "/data/user/.cache/blood-fork"
+    let t1: str = match resolve_temp_root(.Some("/tmp"), .Some("/data/user")) { .Ok(v) => v, .Err(_) => "" }
+    assert t1 == "/data/user/.tmp"
+    let t2: str = match resolve_temp_root(.Some("/data/tmp"), .Some("/data/user")) { .Ok(v) => v, .Err(_) => "" }
+    assert t2 == "/data/tmp"
+}
+
+test "filter_changed_workspace_blood keeps only workspace Blood paths" {
+    let lines: Vec<str> = [
+        "FORK.md",
+        "tools/fork/bfork.blood",
+        "compiler/codegen/target_profile.blood",
+        "std/os.blood",
+        "docs/fork/decisions.mara.md",
+    ]
+    let kept: Vec<str> = filter_changed_workspace_blood(lines.view_of())
+    assert kept.len() == 2u64
+    assert kept[0u64] == "compiler/codegen/target_profile.blood"
+    assert kept[1u64] == "std/os.blood"
+}

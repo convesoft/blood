@@ -15,7 +15,7 @@ Read [skills/blood/SKILL.md](skills/blood/SKILL.md), [docs/style.md](docs/style.
 - **Profiling & speed:** [docs/guide/perf.md](docs/guide/perf.md)
 - **Releasing:** [docs/releasing.md](docs/releasing.md)
 - **Security:** [.github/SECURITY.md](.github/SECURITY.md)
-- **Open work:** GitHub Issues (`pain`, `debt`)
+- **Fork rules & work:** [FORK.md](FORK.md)
 - **Doc freshness:** query live symbols/docs via `blood map` / `blood show` (no copied inventories); keep `AGENTS.md` <= 8 KiB, zero `file:line` refs or broken paths, and tag slim invariant docs `Status: normative` in lines 1-5.
 - **Package-local guides:** `compiler/llvm/AGENTS.md`, `pkg/ui/AGENTS.md`, `pkg/ui/linux/AGENTS.md`, `pkg/terminal/AGENTS.md`
 
