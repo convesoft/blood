@@ -1,6 +1,6 @@
 # convesoft/blood fork
 
-This fork is upstream [Blood](https://github.com/anomalyco/blood) pinned to stable release tags (`v0.0.28` at `c3b7430d145ebedb7248e0b92a86780d14c8c211`) plus freestanding x86-64 compiler work and Increment workflow files. [AGENTS.md](AGENTS.md) still applies. Where this file differs, this file wins for fork work. Fork goals, decisions, and requirements live in [docs/fork/decisions.mara.md](docs/fork/decisions.mara.md) (`GOAL-1`, `ADR-1` to `ADR-3`, `REQ-FORK-TOOLCHAIN`).
+This fork is upstream [Blood](https://github.com/anomalyco/blood) pinned to stable release tags (`v0.0.28` at `c3b7430d145ebedb7248e0b92a86780d14c8c211`) plus freestanding x86-64 compiler work and Increment workflow files. [AGENTS.md](AGENTS.md) still applies. Where this file differs, this file wins for fork work. Fork goals, requirements, decisions, and risks live under [docs/fork/index.mara.md](docs/fork/index.mara.md) (`docs/fork/decisions.mara.md` and `docs/fork/freestanding.mara.md`).
 
 ## Keep the fork delta small
 
@@ -47,7 +47,7 @@ Run one test file with `dev test -- <path>`, for example `dev test -- tools/fork
 ## Work and intent tracking
 
 - **Issues (`zban`):** prefix is `blf` in `.zban/`. Claim or open an issue for non-trivial changes, append proof commands, verdicts, ruled-out approaches, and touched Mara IDs before closing (`--status done`), commit `.zban/` updates with the change, and file follow-ups with `--discovered-from`.
-- **Intent and enforcement (`.mara/`):** lean Mara covers fork-owned behavior only, with documents in `docs/fork/*.mara.md` and code indexing scoped to `tools/fork/**/*.blood`.
+- **Intent and enforcement (`.mara/`):** lean Mara covers fork-owned behavior only, with documents in `docs/fork/*.mara.md` and code indexing scoped to `tools/fork/**/*.blood`. Per `ADR-6`, freestanding compiler contracts are verified through fork-owned checks under `tools/fork/` rather than placing `@mara` markers inside upstream `compiler/` files.
   - Ground before editing fork paths: `mara query view file-grounding --input path=<repo-relative-path>` or `mara query view grounding --id <ID>`, then `mara get <ID>`.
   - Lock new or changed `GOAL`, `REQ`, and `ADR` items before writing production code (`Draft` until checks pass, then `Accepted`).
   - Tag fork code and checks with `@mara implements`, `@mara enforces`, or `@mara verifies`. Never strip `@mara` markers.
@@ -65,4 +65,9 @@ Run one test file with `dev test -- <path>`, for example `dev test -- tools/fork
 
 ## Delegation
 
-Delegation inherits global `AGENTS.md`.
+Delegation inherits global `AGENTS.md` with two overrides:
+
+| Child | Provider and model | Reasoning level |
+| --- | --- | --- |
+| Fast worker | OpenCode `opencode-go/deepseek-v4.1-flash` | `high` (`low` for mechanical edits only, never `max`) |
+| Explorer (read-only) | Antigravity `gemini-helium` | `low` |

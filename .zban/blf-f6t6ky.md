@@ -1,0 +1,73 @@
+---
+title: Implement freestanding x86-64 runtime independence and emit-closure isolation
+status: todo
+type: task
+priority: high
+parent: blf-ze54ar
+blocked_by:
+  - blf-907xeq
+created_at: 2026-12-30T22:50:26Z
+---
+
+## Motivation and intended outcome
+
+Upstream PR `anomalyco/blood#2225` leaves `TargetProfile.is_freestanding()` false on `x86_64-unknown-none` and keeps an interim POSIX runtime (`StderrSink.PosixWrite`), leaving 15 to 17 unresolved external host runtime symbols in bare archives. A kernel target cannot depend on Linux, POSIX, or libc runtime functions (`dprintf`, `printf`, `fflush`, `_exit`, `mmap`, `sigaction`, `environ`, `getauxval`, `pthread_*`, `errno`) or `@llvm.global_ctors`.
+
+Intended outcome: compiling non-trapping freestanding Blood code for `x86_64-unknown-none` emits zero Linux, POSIX, or libc runtime symbol references and zero host initializers, fails closed on hosted `std.sys.*` / `std.os.Errno` / unprovided heap allocation, and keeps host-side compile-time evaluation (`const` baking and `@derive` expansion) working.
+
+## Relevant existing evidence and source references
+
+- `compiler/llvm/llvm_unit_rt.blood` (`write_unit_runtime`, L356-420): currently branches on `target_is_freestanding(target)` and only supports `LlvmTarget.Wasm32Unknown`; non-freestanding ELF targets emit full Linux/POSIX libc declarations.
+- `compiler/llvm/runtime/freestanding.blood` and `compiler/llvm/runtime/wasm.blood`: existing zero-libc freestanding runtime emitter, currently restricted to `PtrWidth.B32` (32-bit `align 4`, `ptrtoint ... to i32`), emitting dummy `pthread_*`/`getpid`/`sysconf` stubs and `@llvm.threadlocal.address.p0` in `push_freestanding_cell_and_arena`.
+- `compiler/llvm/llvm_unit_entry.blood`: emits hosted TLS arena init and `mmap` / `_exit` calls.
+- Upstream PR `anomalyco/blood#2225`: `CloseRuntimePolicy` (`OmitBareStrFlush`), `close_emit_target` (keeps `CloseTarget.runtime` intact for host-side const/deriver evaluation while stripping eager hosted `std.rt.*` roots from bare emission), dropping stale `rt_buf_flush_bits()` demand on capture-free `fn(...)`, no-op crash stubs (no `@llvm.global_ctors`), no-op `BirOp.Park`, and fail-closed `fails { std.os.Errno }` C calls.
+- `compiler/link/rt.blood` and `compiler/query/close.blood`.
+
+## Scope and explicit non-goals
+
+In scope:
+- Strip eager hosted `std.rt.*` roots from the `x86_64-unknown-none` emit closure while preserving host-side compile-time evaluation and `@derive` execution.
+- Replace the hosted Linux/POSIX unit runtime path on `x86_64-unknown-none` with a 64-bit freestanding runtime unit that declares zero Linux, POSIX, or libc symbols, zero `pthread_*` stubs, and zero `@llvm.global_ctors` initializers.
+- Fail closed at compile time when freestanding code reaches hosted `std.sys.*` default layers, `fails { std.os.Errno }`, or heap allocation without a provided allocator/page source.
+- Ensure capture-free `fn(...)`, `extern service` calls, fixed arrays, slices, structs, enums, and pure control flow compile cleanly without pulling in hosted string-flush or allocator roots.
+
+Non-goals:
+- Designing or shipping a kernel heap allocator / `FreestandingPageSource` implementation in v1 (fail closed cleanly on unprovided allocation; leave pluggable kernel allocators for a future increment).
+- Changing trap lowering for bounds/overflow/contracts (handled by the freestanding trap handling issue; ensure clean separation so trap emission builds directly on this freestanding runtime boundary).
+- Enforcing `-mno-red-zone` or `-mgeneral-regs-only` compiler flags (handled by the kernel-safe codegen issue).
+
+## Technical constraints and invariants
+
+- Preserve zero host-side regressions: host-side `const` evaluation and `@derive` expansion run on the host BIR VM and must remain intact when building a package for `x86_64-unknown-none`.
+- Preserve 32-bit `wasm32-unknown-unknown` byte-for-byte behavior (see `compiler/llvm/AGENTS.md` and `compiler/llvm/freestanding_tests.blood`).
+- Follow `docs/invariants.md`: extend `compiler/query/close.blood`, `compiler/link/rt.blood`, and `compiler/llvm/runtime/` directly without duplicating closure or runtime tables; place no `@mara` comments in upstream `compiler/` files (`ADR-6`).
+- Do not emit `@llvm.threadlocal.address.p0` or `thread_local` globals inside the new 64-bit bare runtime unit.
+
+## Questions the implementing agent must resolve
+
+- Whether to generalize `compiler/llvm/runtime/freestanding.blood` to support both 32-bit Wasm32 (with allocator) and 64-bit bare-metal (without mandatory allocator, TLS, or Wasm `pthread_*` stubs), or introduce a dedicated minimal bare-metal runtime emitter behind `write_unit_runtime`.
+- Which `std` subset is admitted vs refused at close time on `x86_64-unknown-none` (for example `str` literals/slices vs heap `Vec`/recursive-cell enums/UTF-8 out-sinks, as examined in PR #2225).
+- Whether `TargetProfile.is_freestanding()` becomes `true` for `TargetOsKind.Bare` once the 64-bit bare runtime unit lands, and auditing every existing `target_is_freestanding()` call site (`layout.blood`, `llvm_unit_rt.blood`, `freestanding.blood`, etc.) so Wasm32-specific assumptions stay gated on `target_is_wasm()`.
+
+## Observable acceptance criteria
+
+- Compiling representative freestanding packages (pure arithmetic, structs/enums, slices, capture-free `fn(...)`, `extern service` calls, and packages using `@derive` / `const` evaluation) with `--target x86_64-unknown-none --emit staticlib` produces ELF64 archives with zero undefined references to Linux, POSIX, or libc symbols (`dprintf`, `printf`, `fflush`, `_exit`, `malloc`, `free`, `mmap`, `sigaction`, `environ`, `getauxval`, `pthread_*`, `errno`) and zero `.init_array` / `@llvm.global_ctors` host initializers.
+- Attempting to use hosted `std.sys.*` default layers, `fails { std.os.Errno }`, or heap allocation on `x86_64-unknown-none` fails closed with a clear compile-time diagnostic instead of emitting undefined host symbols.
+- `wasm32-unknown-unknown` freestanding tests and hosted Linux tests pass unchanged.
+
+## Required regression tests, negative controls, and external verification
+
+- Compiler tests for bare emit-closure stripping, host-side `const`/`@derive` preservation under `--target x86_64-unknown-none`, and zero-libc runtime IR emission.
+- Negative controls: verify programs that reference hosted `std.sys.Fs`, `std.os.Errno`, or heap `Vec` allocation fail closed on `x86_64-unknown-none`.
+- External inspection: inspect emitted `.a` archives and linked objects with `nm -u` / `readelf -s` / `objdump -h` to verify zero Linux/POSIX/libc undefined symbols and zero `.init_array` host runtime constructors.
+- Run `compiler/llvm/freestanding_tests.blood`, reaching tests, `dev checks`, and `dev build`.
+
+## Dependencies and downstream consumers
+
+- Blocked by: `blf-907xeq` (target identity and bare archive routing).
+- Parallel with: `blf-4v90gy` (kernel-safe x86-64 code generation).
+- Unblocks: `blf-67jj7a` (freestanding trap and failure handling), `blf-z43cfs` (freestanding ELF64 entry points and external-linker ABI contract), `blf-3ra6pj`, and `blf-n3nk5x`.
+
+## Relevant Mara IDs
+
+- `GOAL-2`, `REQ-FREESTANDING-NO-HOST-RT`, `REQ-FREESTANDING-HOSTED-PARITY`, `ADR-4`, `ADR-5`, `ADR-6`
