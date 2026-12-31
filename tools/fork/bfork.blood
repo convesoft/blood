@@ -612,7 +612,7 @@ priv fn cmd_setup(root: str, cache_root: str) -> Result<u8, str> needs { std.sys
 }
 
 priv fn smoke_test_built_blood(root: str, blood_bin: str, cc: str) -> Result<u8, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
-    let ver: std.sys.Output = run_capture(blood_bin, ["--version"], root)?
+    let ver: std.sys.Output = run_with_env_capture(["BLOOD_TOOLCHAIN=local"], blood_bin, ["--version"], root)?
     if exit_u8(ver.status) != 0u8 {
         return .Err("${blood_bin} --version failed: ${std.text.trim(ver.stderr)}")
     }
@@ -639,7 +639,7 @@ priv fn smoke_test_built_blood(root: str, blood_bin: str, cc: str) -> Result<u8,
         return .Err("failed to copy std/ into smoke workspace (exit ${cp_rc})")
     }
     let build_rc: u8 = run_with_env_inherit(
-        ["BLOOD_CC=${cc}", "BLOOD_STD_STORE=0"],
+        ["BLOOD_TOOLCHAIN=local", "BLOOD_CC=${cc}", "BLOOD_STD_STORE=0"],
         blood_bin,
         ["--db", db_dir, "build", "--dev", "smoke.main", "-o", out_bin.clone()],
         ws_dir,
@@ -695,7 +695,15 @@ priv fn cmd_build(root: str, cache_root: str, args: [str]) -> Result<u8, str> ne
     build_args.push(out_bin.clone())
     let rc: u8 = run_with_env_inherit(["BLOOD_CC=${cc}", "BLOOD_STD_STORE=0"], seed, build_args.view_of(), root)?
     if rc != 0u8 { return .Ok(rc) }
-    smoke_test_built_blood(root, out_bin, cc)
+    let smoke_rc: u8 = smoke_test_built_blood(root, out_bin, cc)?
+    if smoke_rc != 0u8 { return .Ok(smoke_rc) }
+    let head_sha: str = std.text.trim(must_ok("git rev-parse HEAD", run_capture("git", ["rev-parse", "HEAD"], root)?)?)
+    let status_out: str = must_ok("git status --porcelain", run_capture("git", ["status", "--porcelain"], root)?)?
+    let dirty: str = if std.text.trim(status_out).len() > 0u64 { "1" } else { "0" }
+    let variant: str = if release { "--release" } else { "--dev" }
+    let digest: str = parse_sha256sum_output(must_ok("sha256sum built blood", run_capture("sha256sum", [out_bin.clone()], root)?)?)?
+    let _ = write_file_strict("${out_bin}.provenance", "sha=${head_sha}\ndirty=${dirty}\nvariant=${variant}\nsha256=${digest}\n")?
+    .Ok(0u8)
 }
 
 priv fn run_fork_tool_tests(root: str, seed: str, cc: str, extra: [str]) -> Result<u8, str> needs { std.sys.Process } {
@@ -806,7 +814,7 @@ priv fn cmd_check(root: str, cache_root: str, args: [str]) -> Result<u8, str> ne
 }
 
 priv fn usage() -> str {
-    "usage: bfork <setup | build [--dev|--release] | test [ARGS...] | check [--base REF] | verify freestanding [--dev|--release]>"
+    "usage: bfork <setup | build [--dev|--release] | test [ARGS...] | check [--base REF] | verify freestanding|krona [--dev|--release] [--bor PATH] [--bor-rev REV]>"
 }
 
 pub fn main() -> u8 {
