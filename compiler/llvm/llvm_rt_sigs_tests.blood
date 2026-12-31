@@ -1535,4 +1535,19 @@ test "bare x86-64 unit_attrs_for stamps noredzone and general-regs-only without 
     assert !hosted.contains("noredzone")
     assert hosted.contains("\"probe-stack\"=\"inline-asm\"")
     assert hosted.contains("attributes #1 = { cold noreturn nounwind }\n")
+
+    // User and glue units emit attribute rows through `push_unit_attr_rows` (`decls.blood`).
+    let bare_rows: Vec<EmitRow> = []
+    push_unit_attr_rows(mut bare_rows, UnitUnwind.None, LlvmTarget.X86_64None, LocateMode.Off, TargetCpuAttrs {}, Sanitizer.None)
+    assert bare_rows.len() == 2u64
+    assert bare_rows[0].text.contains("nounwind noredzone")
+    assert bare_rows[0].text.contains("\"target-features\"=\"-x87,-mmx,-sse\"")
+    assert !bare_rows[0].text.contains("probe-stack")
+    assert bare_rows[1].text == "attributes #1 = { cold noreturn nounwind noredzone \"target-cpu\"=\"x86-64\" \"target-features\"=\"-x87,-mmx,-sse\" }\n"
+
+    let linux_rows: Vec<EmitRow> = []
+    push_unit_attr_rows(mut linux_rows, UnitUnwind.None, LlvmTarget.X86_64Linux, LocateMode.Off, TargetCpuAttrs { cpu: "x86-64-v3" }, Sanitizer.None)
+    assert !linux_rows[0].text.contains("noredzone")
+    assert linux_rows[0].text.contains("\"probe-stack\"=\"inline-asm\"")
+    assert linux_rows[1].text == "attributes #1 = { cold noreturn nounwind }\n"
 }

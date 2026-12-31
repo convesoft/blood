@@ -9473,7 +9473,19 @@ test "a bare x86-64 C identity carries freestanding kernel-safe flags and retarg
         assert !retargeted_linux.flags.contains(forbid)
     }
 
+    let bare_override = emit_cc_flags_for_cpu(blood.drive_core.EmitPurpose.Release, "x86_64-unknown-none", "-mavx2", blood.drive_core.LtoMode.Off)
+    let avx_at = bare_override.index_of("-mavx2") ?? bare_override.len()
+    let gro_at = bare_override.index_of("-mgeneral-regs-only") ?? bare_override.len()
+    assert avx_at < gro_at && gro_at < bare_override.len()
+
+    let planned_default = native_plan_flags(blood.drive_core.EmitPurpose.Release, bare_cc, [])
+    assert planned_default.contains("-fPIC")
+    for seed in ["-ffreestanding", "-mno-red-zone", "-mgeneral-regs-only", "-fno-stack-protector"] {
+        assert planned_default.contains(seed)
+    }
+
     let planned = native_plan_flags(blood.drive_core.EmitPurpose.Release, bare_cc, ["-mcmodel=kernel", "-fno-pic"])
+    assert !planned.contains("-fPIC")
     let kernel_at = planned.index_of("-mcmodel=kernel") ?? planned.len()
     let pic_at = planned.index_of("-fno-pic") ?? planned.len()
     assert kernel_at < planned.len() && pic_at < planned.len() && kernel_at < pic_at

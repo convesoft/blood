@@ -620,7 +620,7 @@ test "bare x86-64 simd_isa_for defaults to Generic and disables BMI2, CRC32C, PC
     assert simd_isa_for(LlvmTarget.X86_64None, ["-march=x86-64"]) is SimdIsa.Generic
     assert simd_isa_for(LlvmTarget.X86_64None, ["-march=x86-64-v3"]) is SimdIsa.Generic
     assert simd_isa_for(LlvmTarget.X86_64None, ["-ffreestanding", "-mno-red-zone", "-mgeneral-regs-only", "-march=x86-64"]) is SimdIsa.Generic
-    assert simd_isa_for(LlvmTarget.X86_64None, ["-march=x86-64", "-mgeneral-regs-only", "-mavx2"]) is SimdIsa.X86Avx2
+    assert simd_isa_for(LlvmTarget.X86_64None, ["-march=x86-64", "-mgeneral-regs-only", "-mavx2"]) is SimdIsa.Generic
     assert simd_isa_for(LlvmTarget.X86_64Linux, ["-march=x86-64-v3"]) is SimdIsa.X86Avx2
     let v3 = TargetCpuAttrs { cpu: "x86-64-v3", features: "+bmi2,+crc32,+pclmul,+aes,+sha" }
     assert !target_has_bmi2(LlvmTarget.X86_64None, v3)

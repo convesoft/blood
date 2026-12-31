@@ -247,8 +247,8 @@ priv fn native_last_flag_arg(flags: Vec<str>, sep_flag: str, joined_prefix: str,
 /// argv order) so programmatic `NativeLinkSpec.c_flags` (and any future allowlisted manifest flag)
 /// are not overridden by trailing target defaults, while keeping the target ISA `native_obj_key`
 /// hashes by default (and `BLOOD_CPU=generic` omits the CPU flag). Package manifests (`pkg_link_ok`
-/// in `compiler/drive_core/manifest_parse.blood`) still intentionally reject `-m*` flags as
-/// `ManifestError.UnsafeLink`.
+/// in `compiler/drive_core/workspace/manifest/parse.blood`) reject arbitrary `-m*` flags as
+/// `ManifestError.UnsafeLink` outside the explicit freestanding allowlist.
 priv fn native_plan_flags(purpose: blood.drive_core.EmitPurpose, cc: CcIdentity, c_flags: Vec<str>) -> Vec<str> {
     native_plan_flags_with(purpose, cc, c_flags, NativeSearchPaths.Absolute)
 }
@@ -282,6 +282,13 @@ priv fn native_plan_flags_with(purpose: blood.drive_core.EmitPurpose, cc: CcIden
                 seeded.push(bf.clone())
             }
         }
+        let has_reloc = native_flags_has_option(c_flags, "-fPIC")
+            || native_flags_has_option(c_flags, "-fpic")
+            || native_flags_has_option(c_flags, "-fno-pic")
+            || native_flags_has_option(c_flags, "-fPIE")
+            || native_flags_has_option(c_flags, "-fpie")
+            || native_flags_has_option(c_flags, "-fno-pie")
+        if !has_reloc { seeded.push("-fPIC") }
         for f in c_flags { seeded.push(f.clone()) }
         native_opt_flags(purpose, seeded)
     } else {
