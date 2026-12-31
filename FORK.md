@@ -4,9 +4,9 @@ This fork is upstream [Blood](https://github.com/anomalyco/blood) pinned to stab
 
 ## Keep the fork delta small
 
-- Put fork-only workflow, tracking, and helper files in fork-owned paths: `FORK.md`, `dev.toml`, `tools/fork/`, `.zban/`, `.mara/`, and `docs/fork/`.
+- Put fork-only workflow, tracking, and helper files in fork-owned paths: `FORK.md`, `dev.toml`, `tools/fork/`, `.zban/`, `.mara/`, `docs/fork/`, and `.github/workflows/fork-ci.yml`.
 - Keep `AGENTS.md` at or below its 8192-byte Kaizen cap (`tools/docs-budget.tsv`). It carries only the single-line `FORK.md` pointer replacing upstream's open-work bullet.
-- Leave upstream `skills/`, `workspace.blood`, `tools/bootstrap-members.txt`, and `.github/workflows/` unchanged.
+- Leave upstream `skills/`, `workspace.blood`, `tools/bootstrap-members.txt`, and all inherited upstream `.github/workflows/*.yml` files unchanged.
 - Write new executable repo tooling in Blood under `tools/fork/`, never as new `.sh` or `.py` scripts.
 
 ## Remotes, branches, and GitHub safety
@@ -20,7 +20,7 @@ This fork is upstream [Blood](https://github.com/anomalyco/blood) pinned to stab
 ## Toolchain prerequisites
 
 - The bootstrap seed is pinned in [.github/release/seed.json](.github/release/seed.json) (`v0.0.27` bootstraps `v0.0.28`). `dev setup` fetches and SHA-256-verifies it via `.github/release/seed.sh` into `target/fork/seed/`. `tools/fork/bfork` verifies the seed binary version against `.github/release/seed.json` before running commands. Never change `~/.blood/default`.
-- `dev doctor` checks that `clang` is present on `PATH` so `dev setup` can build `target/fork/bfork` (`--dev`); `tools/fork/bfork` validates the Clang version banner. Upstream Clang `23.1.0` through `23.1.6` has a known `-O2`/`-O3` loop-vectorization miscompile (`anomalyco/blood#9336`). If `PATH` Clang is safe (such as `23.1.8`), `bfork` uses it directly. If host Clang falls in `23.1.0` through `23.1.6`, `dev setup` caches an official SHA-256-verified LLVM `23.1.8` Linux x86-64 toolchain under `$XDG_CACHE_HOME/blood-fork/llvm-23.1.8` (serialized via a sibling lock and atomic `mv -T`) and passes it through `BLOOD_CC` without changing `/usr/bin/clang`. Explicit `BLOOD_CC` overrides are validated and fail fast without touching the shared cache.
+- `dev doctor` checks that `clang` is present on `PATH` so `dev setup` can build `target/fork/bfork` (`--dev`, using host `clang`); `tools/fork/bfork` validates the Clang version banner. Upstream Clang `23.1.0` through `23.1.6` has a known `-O2`/`-O3` loop-vectorization miscompile (`anomalyco/blood#9336`). By default, if `PATH` Clang is safe (such as `23.1.8`), `bfork` uses it directly; if host Clang falls in `23.1.0` through `23.1.6` or `BLOOD_FORK_PIN_CLANG=1` is set (as in GitHub CI), `dev setup` downloads and SHA-256-verifies LLVM `23.1.8` Linux x86-64, extracts only Clang/LLD/`llvm-ar`/`llvm-objcopy` and `lib/clang/` under `$XDG_CACHE_HOME/blood-fork/llvm-23.1.8` (serialized via a sibling lock and atomic `mv -T`), and passes it through `BLOOD_CC` without changing `/usr/bin/clang`. Explicit `BLOOD_CC` overrides are validated and fail fast without touching the shared cache.
 
 ## Commands
 
@@ -28,26 +28,36 @@ This fork is upstream [Blood](https://github.com/anomalyco/blood) pinned to stab
 
 | Command | Tools and environment | Duration | Tests run | Report format and path |
 | --- | --- | --- | --- | --- |
-| `dev setup` | `bash`, `curl`, `jq`, `tar`, `zstd`. Fetches verified `v0.0.27` seed into `target/fork/seed/`, builds `target/fork/bfork` and `target/fork/blood-dev`, caches scoped Clang `23.1.8`, and stages the workspace store | 16 s warm (add about 25 s on first LLVM 23.1.8 download) | None | Console |
-| `dev build` | Verified seed and scoped Clang `23.1.8`. Builds `blood.drive.main` (`--dev`) to `target/fork/blood` and compiles and runs a disposable smoke package | 1 min 42 s cold, 3 s warm | Smoke package (`smoke.main`) | Console |
+| `dev setup` | `mara`, `bash`, `curl`, `jq`, `tar`, `zstd`. Fetches Mara's pinned Blood grammar, fetches the verified `v0.0.27` seed into `target/fork/seed/`, builds `target/fork/bfork` and `target/fork/blood-dev`, caches scoped Clang `23.1.8` (when host Clang is broken or `BLOOD_FORK_PIN_CLANG=1`), and stages the workspace store | 16 s warm (add about 25 s on first LLVM 23.1.8 download) | None | Console |
+| `dev build` | Verified seed and scoped Clang `23.1.8`. Builds `blood.drive.main` (`--dev`) to `target/fork/blood` (stamping `.provenance`) and compiles and runs a disposable smoke package | 1 min 42 s cold, 3 s warm | Smoke package (`smoke.main`) | Console |
 | `dev build --variant release` | Same as `dev build`, optimized release build to `target/fork/blood-release` | 4 min 13 s cold | Smoke package (`smoke.main`) | Console |
-| `dev test` | Verified seed and safe Clang `23.1.8`. Runs `tools/fork/bfork_tests.blood` plus targeted toolchain and doc-gate tests | 7 s cold, under 2 s warm | 11 fork + 62 upstream cases (1 Windows-only skipped) | Console |
+| `dev test` | Verified seed and safe Clang `23.1.8`. Runs `tools/fork/` tests plus targeted toolchain and doc-gate tests | 7 s cold, under 2 s warm | 21+ fork + 62 upstream cases (1 Windows-only skipped) | Console |
 | `dev check` | Verified seed, `target/fork/blood-dev`, and safe Clang `23.1.8`. Runs `blood check`/`lint` on `tools/fork/`, `blood-dev kaizen --strict`, `blood-dev ci ratchet-diff --base origin/main --ratchet lint --scope std --scope compiler --include-advice`, `blood check` on all changed workspace `.blood` files, and `blood lint` on changed `pkg/`/`apps/` `.blood` files | 2 s to 3 s | None | Console |
 | `dev check --variant assumptions` | `zban check` and `mara project validate` | Under 1 s | None | Console |
-| `dev checks` | `check`, `check --variant assumptions`, and `test` (ordered after `check` to avoid Blood store contention) | 4 s warm | 11 fork + 62 upstream cases (1 Windows-only skipped) | Console |
+| `dev checks` | `check`, `check --variant assumptions`, and `test` (ordered after `check` to avoid Blood store contention) | 4 s warm | 21+ fork + 62 upstream cases (1 Windows-only skipped) | Console |
+| `dev verify freestanding` | Built `target/fork/blood`, Clang `23.1.8`, `ld`, `nm`, `objdump`, `readelf`. Runs the 5-group freestanding `x86_64-unknown-none` reference suite and negative controls | ~4 min | 5 freestanding fixture groups | Console |
+| `dev verify krona` | Built `target/fork/blood` (+ `.provenance`) and explicit `BLOOD_BOR_DIR` / `--bor <path>`. Runs Krona host checks, EFI/compat builds, symbol & red-zone audits, and `make check-boot` in a disposable Bor clone (`dev verify krona-release` for `--release`) | ~3 min | Bor host tests + `make check-boot` + audits | Console |
 
-Run one test file with `dev test -- <path>`, for example `dev test -- tools/fork/bfork_tests.blood` or `dev test -- compiler/drive_core/toolchain/link_toolchain_tests.blood`. Future `dev verify freestanding` (`blf-3ra6pj`) and `dev verify krona` (`blf-n3nk5x`) commands are tracked in `.zban/` and will be declared once the freestanding target exists.
+Run one test file with `dev test -- <path>`, for example `dev test -- tools/fork/bfork_tests.blood` or `dev test -- compiler/drive_core/toolchain/link_toolchain_tests.blood`.
 
 ## Verification
 
-- Upstream `.github/workflows/` mixes jobs gated to `anomalyco/blood` with ungated jobs (including in `windows.yml`, `bench-receipts.yml`, `deploy-site.yml`, `compiler-release.yml`, and standalone test and release workflows). On `convesoft/blood`, GitHub Actions currently has zero registered workflows and zero runs. Never enable inherited upstream workflows on the fork. After an upstream sync or if workflows are ever registered, run `gh workflow list --repo convesoft/blood` and disable every active upstream workflow. Local `dev checks` and `dev build` are the required verification bar; record their exact commands and results in each pull request.
+- Upstream `.github/workflows/` mixes jobs gated to `anomalyco/blood` with ungated jobs (including in `windows.yml`, `bench-receipts.yml`, `deploy-site.yml`, `compiler-release.yml`, and standalone test and release workflows). All 17 inherited upstream workflows were registered on `convesoft/blood` (`2026-12-30T23:01:53+01:00`) and held dormant by GitHub's forked-repository gating (`fork: true`, even while `/actions/permissions` reports `enabled: true`); all 17 have been manually disabled (`disabled_manually`, verified via `gh workflow list -R convesoft/blood --all`). Never edit or re-enable inherited upstream workflows on the fork.
+- Fork CI lives solely in `.github/workflows/fork-ci.yml`, which runs `dev checks` and `dev verify freestanding` with read-only permissions, zero secrets, actions pinned by full commit SHA, and a SHA-256-verified cached Clang `23.1.8` driver (`dev verify krona` stays local because `convesoft/bor` is private).
+- **Upstream sync workflow-safety procedure** (because newly added or renamed upstream workflow files arrive `active` once Actions is enabled on the fork):
+  1. Turn GitHub Actions off for `convesoft/blood`.
+  2. Push the `sync/upstream-v*` branch or `dev` mirror update.
+  3. Disable every workflow except `Fork CI` (`gh workflow disable <id> --repo convesoft/blood`).
+  4. Verify with `gh workflow list -R convesoft/blood --all` that only `Fork CI` is `active`.
+  5. Turn GitHub Actions back on.
+- Local `dev checks` and `dev build` remain required before hand-in; record their exact commands and results in each pull request.
 - Before handing in a change to code, requirements, or checks, apply Increment's `govern-verification` (`change` scope) against `origin/main` and inspect `mara query view enforcement-map`.
 - For compiler changes, also run the reaching tests (`blood test --list <symbol>`) and upstream's outside judges described in [AGENTS.md](AGENTS.md).
 
 ## Work and intent tracking
 
 - **Issues (`zban`):** prefix is `blf` in `.zban/`. Claim or open an issue for non-trivial changes, append proof commands, verdicts, ruled-out approaches, and touched Mara IDs before closing (`--status done`), commit `.zban/` updates with the change, and file follow-ups with `--discovered-from`.
-- **Intent and enforcement (`.mara/`):** lean Mara covers fork-owned behavior only, with documents in `docs/fork/*.mara.md` and code indexing scoped to `tools/fork/**/*.blood`. Per `ADR-6`, freestanding compiler contracts are verified through fork-owned checks under `tools/fork/` rather than placing `@mara` markers inside upstream `compiler/` files.
+- **Intent and enforcement (`.mara/`):** lean Mara covers fork-owned behavior only, with documents in `docs/fork/*.mara.md` and code indexing scoped to `tools/fork/**/*.blood` and `.github/workflows/fork-ci.yml`. Per `ADR-6`, freestanding compiler contracts are verified through fork-owned checks under `tools/fork/` rather than placing `@mara` markers inside upstream `compiler/` files.
   - Ground before editing fork paths: `mara query view file-grounding --input path=<repo-relative-path>` or `mara query view grounding --id <ID>`, then `mara get <ID>`.
   - Lock new or changed `GOAL`, `REQ`, and `ADR` items before writing production code (`Draft` until checks pass, then `Accepted`).
   - Tag fork code and checks with `@mara implements`, `@mara enforces`, or `@mara verifies`. Never strip `@mara` markers.

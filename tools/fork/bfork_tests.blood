@@ -78,6 +78,33 @@ test "select_clang_driver fails when only broken host 23.1.5 is available" {
 }
 
 /// @mara verifies REQ-FORK-TOOLCHAIN
+test "select_clang_driver ClangPinMode.Pinned requires exact scoped LLVM_VERSION over safe host Clang" {
+    let host_only: Vec<ClangCandidate> = [
+        ClangCandidate { path: "/usr/bin/clang", source: ClangSource.HostPath, banner: "clang version 18.1.3" },
+    ]
+    assert select_clang_driver(host_only.view_of(), false, .Auto) == .Ok("/usr/bin/clang")
+    assert select_clang_driver(host_only.view_of(), false, .Pinned).is_err()
+
+    let wrong_cache: Vec<ClangCandidate> = [
+        ClangCandidate { path: "/usr/bin/clang", source: ClangSource.HostPath, banner: "clang version 18.1.3" },
+        ClangCandidate { path: "/cache/llvm-23.1.7/bin/clang", source: ClangSource.ScopedCache, banner: "clang version 23.1.7" },
+    ]
+    assert select_clang_driver(wrong_cache.view_of(), false, .Pinned).is_err()
+
+    let pinned_hit: Vec<ClangCandidate> = [
+        ClangCandidate { path: "/usr/bin/clang", source: ClangSource.HostPath, banner: "clang version 18.1.3" },
+        ClangCandidate { path: "/cache/llvm-23.1.8/bin/clang", source: ClangSource.ScopedCache, banner: "clang version 23.1.8 (https://github.com/llvm/llvm-project abc)" },
+    ]
+    assert select_clang_driver(pinned_hit.view_of(), false, .Pinned) == .Ok("/cache/llvm-23.1.8/bin/clang")
+
+    let explicit_override: Vec<ClangCandidate> = [
+        ClangCandidate { path: "/custom/clang", source: ClangSource.ExplicitEnv, banner: "clang version 19.1.0" },
+        ClangCandidate { path: "/cache/llvm-23.1.8/bin/clang", source: ClangSource.ScopedCache, banner: "clang version 23.1.8" },
+    ]
+    assert select_clang_driver(explicit_override.view_of(), false, .Pinned) == .Ok("/custom/clang")
+}
+
+/// @mara verifies REQ-FORK-TOOLCHAIN
 test "resolve_cache_root and resolve_temp_root avoid /tmp and honor XDG_CACHE_HOME" {
     let c1: str = match resolve_cache_root(.Some("/data/cache"), .Some("/data/user")) { .Ok(v) => v, .Err(_) => "" }
     assert c1 == "/data/cache/blood-fork"

@@ -5,6 +5,7 @@ programs = ["git", "gh", "curl", "jq", "tar", "zstd", "clang", "ld", "nm", "objd
 
 [setup]
 run = [
+  "mara code add blood",
   "bash .github/release/seed.sh linux-x86_64",
   "env -u BLOOD_STD_STORE -C tools/fork ../../target/fork/seed/blood build --dev -o ../../target/fork/bfork",
   "target/fork/bfork setup",
