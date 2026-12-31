@@ -2,16 +2,23 @@
 namespace blood_fork
 
 /// @mara verifies REQ-FREESTANDING-LINK-ABI
-test "parse_verify_krona_args fails closed without Bor path and accepts CLI or BLOOD_BOR_DIR" {
-    assert parse_verify_krona_args([], .None) is .Err(_)
-    assert parse_verify_krona_args(["--release"], .None) is .Err(_)
-    assert parse_verify_krona_args(["--bor"], .None) is .Err(_)
-    assert parse_verify_krona_args(["--bor="], .None) is .Err(_)
-    assert parse_verify_krona_args(["--bogus"], .Some("/work/bor")) is .Err(_)
+test "parse_verify_krona_args fails closed without Bor path and accepts CLI or env overrides" {
+    assert parse_verify_krona_args([], .None, .None) is .Err(_)
+    assert parse_verify_krona_args(["--release"], .None, .None) is .Err(_)
+    assert parse_verify_krona_args(["--bor"], .None, .None) is .Err(_)
+    assert parse_verify_krona_args(["--bor="], .None, .None) is .Err(_)
+    assert parse_verify_krona_args(["--bor-rev"], .Some("/work/bor"), .None) is .Err(_)
+    assert parse_verify_krona_args(["--bor-rev="], .Some("/work/bor"), .None) is .Err(_)
+    assert parse_verify_krona_args(["--bogus"], .Some("/work/bor"), .None) is .Err(_)
 
-    assert parse_verify_krona_args([], .Some("/work/bor")) == .Ok(KronaVerifyArgs { release: false, bor_dir: "/work/bor" })
-    assert parse_verify_krona_args(["--release", "--bor", "/alt/bor"], .Some("/work/bor")) == .Ok(KronaVerifyArgs { release: true, bor_dir: "/alt/bor" })
-    assert parse_verify_krona_args(["--bor=/eq/bor"], .None) == .Ok(KronaVerifyArgs { release: false, bor_dir: "/eq/bor" })
+    assert parse_verify_krona_args([], .Some("/work/bor"), .None)
+        == .Ok(KronaVerifyArgs { release: false, bor_dir: "/work/bor", bor_rev: .None })
+    assert parse_verify_krona_args(["--release", "--bor", "/alt/bor", "--bor-rev", "abc123"], .Some("/work/bor"), .Some("old"))
+        == .Ok(KronaVerifyArgs { release: true, bor_dir: "/alt/bor", bor_rev: .Some("abc123") })
+    assert parse_verify_krona_args(["--bor=/eq/bor", "--bor-rev=def456"], .None, .None)
+        == .Ok(KronaVerifyArgs { release: false, bor_dir: "/eq/bor", bor_rev: .Some("def456") })
+    assert parse_verify_krona_args([], .Some("/work/bor"), .Some("envrev"))
+        == .Ok(KronaVerifyArgs { release: false, bor_dir: "/work/bor", bor_rev: .Some("envrev") })
 }
 
 /// @mara verifies REQ-FREESTANDING-ISA-ABI
@@ -48,7 +55,6 @@ test "build_isolated_path prepends candidate dir and strips ambient ~/.blood and
     let isolated: str = build_isolated_path(
         "/scratch/cand-bin",
         "/home/u/.blood/default:/home/u/.blood/bin:/home/u/.local/bin:/usr/local/bin:/usr/bin:/bin",
-        "/home/u",
         ["/home/u/.local/bin"],
     )
     assert isolated == "/scratch/cand-bin:/usr/local/bin:/usr/bin:/bin"
@@ -57,36 +63,55 @@ test "build_isolated_path prepends candidate dir and strips ambient ~/.blood and
 }
 
 /// @mara verifies REQ-FREESTANDING-NO-HOST-RT
-test "parse_sha256sum_output and format_krona_handoff_record enforce valid digests and required sections" {
+test "parse_build_provenance, count_make_check_scripts, and format_krona_handoff_record enforce exact fields" {
     let hex: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let sha40: str = "0123456789abcdef0123456789abcdef01234567"
     assert parse_sha256sum_output("${hex}  target/fork/blood\n") == .Ok(hex.clone())
     assert parse_sha256sum_output("not-a-digest  foo") is .Err(_)
 
+    let stamp: str = "sha=${sha40}\ndirty=0\nvariant=--release\nsha256=${hex}\n"
+    assert parse_build_provenance(stamp) == .Ok(BuildProvenance {
+        sha: sha40.clone(),
+        dirty: "0",
+        variant: "--release",
+        sha256: hex.clone(),
+    })
+    assert parse_build_provenance("sha=short\ndirty=0\nvariant=--dev\nsha256=${hex}\n") is .Err(_)
+    assert parse_build_provenance("sha=${sha40}\ndirty=maybe\nvariant=--dev\nsha256=${hex}\n") is .Err(_)
+
+    let mk_out: str = "python3 -B tools/check.py build/esp/EFI/BOOT/BOOTX64.EFI\nPASS\npython3 -B tools/traps.py build/esp/EFI/BOOT/BOOTX64.EFI\npython3 -B tools/uxn_check.py\n"
+    assert count_make_check_scripts(mk_out) == 3u64
+
     let text: str = format_krona_handoff_record(KronaHandoffRecord {
-        blood_sha: "aaaa",
-        variant: "--dev",
-        blood_bin: "target/fork/blood",
-        blood_sha256: hex,
+        blood_sha: sha40.clone(),
+        blood_dirty: "0",
+        variant: "--release",
+        blood_bin: "target/fork/blood-release",
+        blood_sha256: hex.clone(),
         blood_version: "blood 0.0.28",
         clang_path: "/cache/clang",
         clang_version: "clang version 23.1.8",
-        isolation_control: "PASS",
+        isolation_control: "PASS (BLOOD_TOOLCHAIN=local)",
         bor_sha: "bbbb",
         bor_source_dir: "/work/bor",
-        bor_clean_before_after: "PASS",
+        bor_clean_before_after: "PASS (clean)",
         target_flags: "--target x86_64-unknown-none --release --emit staticlib",
         makefile_override: "patched",
-        host_tests_verdict: " PASS",
-        insn_unit_tests_verdict: "PASS",
-        archive_symbol_verdict: "PASS",
-        linked_symbol_verdict: "PASS",
-        redzone_isa_verdict: "PASS",
-        qemu_suite_verdict: "PASS",
-        replay_command: "BLOOD_BOR_DIR=/work/bor dev verify krona",
+        host_tests_verdict: "PASS (`blood test`: 86/86)",
+        insn_unit_tests_verdict: "PASS (`python3 -B tools/test_insn_check.py`: OK)",
+        archive_symbol_verdict: "PASS (`nm -u`)",
+        linked_symbol_verdict: "PASS (`nm -u` linked)",
+        redzone_isa_verdict: "PASS (`objdump -d --no-show-raw-insn`)",
+        qemu_suite_verdict: "PASS (`make check-boot` exit 0: 25 check scripts)",
+        replay_command: "BLOOD_BOR_DIR=/work/bor BLOOD_BOR_REV=bbbb dev verify krona-release",
     })
-    assert text.contains("1. Compiler provenance:")
-    assert text.contains("2. Pinned Bor revision:")
-    assert text.contains("3. Target configuration:")
-    assert text.contains("4. Verification evidence:")
-    assert text.contains("5. Reproducibility:")
+    assert text.contains("convesoft/blood SHA: ${sha40} (dirty=0)")
+    assert text.contains("build variant:       --release")
+    assert text.contains("binary SHA-256:      ${hex}")
+    assert text.contains("toolchain isolation: PASS (BLOOD_TOOLCHAIN=local)")
+    assert text.contains("convesoft/bor SHA:   bbbb")
+    assert text.contains("host check/lint/test/build: PASS (`blood test`: 86/86)")
+    assert text.contains("insn_check unit:            PASS (`python3 -B tools/test_insn_check.py`: OK)")
+    assert text.contains("red-zone & ISA:             PASS (`objdump -d --no-show-raw-insn`)")
+    assert text.contains("replay command:      BLOOD_BOR_DIR=/work/bor BLOOD_BOR_REV=bbbb dev verify krona-release")
 }

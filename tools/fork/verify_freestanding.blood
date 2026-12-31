@@ -197,8 +197,8 @@ pub fn audit_undef_symbols(nm_out: str, allowed: [str]) -> Vec<str> {
 }
 
 /// Parses `nm -g --defined-only` output into defined symbol names and verifies every undefined
-/// symbol in `nm_u` is either in `external_allowed` or an intra-archive `__blood_*` symbol
-/// actually defined inside the same archive.
+/// symbol in `nm_u` is either in `external_allowed` or an intra-archive Blood symbol
+/// (`__blood_*`, `blood$*`, `.fn_*`, `.blame_*`) actually defined inside the same archive.
 /// @mara verifies REQ-FREESTANDING-NO-HOST-RT
 /// @mara verifies REQ-FREESTANDING-TRAPS
 pub fn audit_archive_undef_symbols(nm_u: str, nm_defined: str, external_allowed: [str]) -> Vec<str> {
@@ -213,7 +213,9 @@ pub fn audit_archive_undef_symbols(nm_u: str, nm_defined: str, external_allowed:
         }
         if parts.len() >= 3u64 {
             let sym: str = parts[parts.len() - 1u64].clone()
-            if (sym.starts_with("__blood_") || sym.starts_with("blood$$") || sym.starts_with(".")) && !defined.contains(sym) {
+            let intra: bool = sym.starts_with("__blood_") || sym.starts_with("blood$$")
+                || sym.starts_with(".fn_") || sym.starts_with(".blame_")
+            if intra && !defined.contains(sym) {
                 defined.push(sym)
             }
         }

@@ -1,9 +1,10 @@
 /// Pure-Blood `dev verify krona` downstream kernel verification runner for `convesoft/bor`.
 /// Clones a recorded `convesoft/bor` revision into a disposable `$TMPDIR` checkout without mutating
 /// the source Bor repository or `~/.blood/default`, proves exact candidate-compiler provenance
-/// (including an isolated-`PATH` negative control against ambient fallback), builds Krona with
+/// (including `BLOOD_TOOLCHAIN=local`, companion build provenance verification, and negative
+/// controls against ambient `PATH` and toolchain-pin fallback), builds Krona with
 /// `--target x86_64-unknown-none` and without `BLOOD_CPU=-mgeneral-regs-only`, audits ELF symbols
-/// and x86-64 red-zone/ISA discipline, runs Krona's full QEMU guest verification suite, and prints
+/// and x86-64 red-zone/ISA discipline, runs Krona's full boot/guest verification suite, and prints
 /// a reproducible adoption handoff record.
 namespace blood_fork
 
@@ -12,11 +13,22 @@ namespace blood_fork
 pub struct KronaVerifyArgs {
     pub release: bool,
     pub bor_dir: str,
+    pub bor_rev: Option<str>,
+}
+
+/// Parsed companion build provenance stamp written by `bfork build`.
+@derive(std.Eq)
+pub struct BuildProvenance {
+    pub sha: str,
+    pub dirty: str,
+    pub variant: str,
+    pub sha256: str,
 }
 
 /// Complete reproducible downstream verification and adoption handoff record.
 pub struct KronaHandoffRecord {
     pub blood_sha: str,
+    pub blood_dirty: str,
     pub variant: str,
     pub blood_bin: str,
     pub blood_sha256: str,
@@ -45,12 +57,19 @@ priv struct KronaEnv {
     pub bor_db: str,
 }
 
-/// Parses `bfork verify krona [--dev|--release] [--bor <path>]` with `BLOOD_BOR_DIR` fallback.
-/// Fails closed when no Bor checkout path is supplied.
-pub fn parse_verify_krona_args(args: [str], env_bor_dir: Option<str>) -> Result<KronaVerifyArgs, str> {
+/// Parses `bfork verify krona [--dev|--release] [--bor <path>] [--bor-rev <rev>]`
+/// with `BLOOD_BOR_DIR` and `BLOOD_BOR_REV` fallbacks. Fails closed when no Bor path is supplied.
+pub fn parse_verify_krona_args(args: [str], env_bor_dir: Option<str>, env_bor_rev: Option<str>) -> Result<KronaVerifyArgs, str> {
     let release: bool = false
     let bor_opt: Option<str> = match env_bor_dir {
         .Some(v) => .Some(v.clone()),
+        .None => .None,
+    }
+    let rev_opt: Option<str> = match env_bor_rev {
+        .Some(v) => {
+            let t: str = std.text.trim(v)
+            if t.len() > 0u64 { .Some(t) } else { .None }
+        },
         .None => .None,
     }
     let i: u64 = 0u64
@@ -75,8 +94,25 @@ pub fn parse_verify_krona_args(args: [str], env_bor_dir: Option<str>) -> Result<
             }
             bor_opt = .Some(val)
             i += 1u64
+        } else if a == "--bor-rev" {
+            if i + 1u64 >= args.len() {
+                return .Err("missing revision after `--bor-rev`")
+            }
+            let val: str = std.text.trim(args[i + 1u64])
+            if val.len() == 0u64 {
+                return .Err("empty revision after `--bor-rev`")
+            }
+            rev_opt = .Some(val)
+            i += 2u64
+        } else if a.starts_with("--bor-rev=") {
+            let val: str = std.text.trim(a[10u64..a.len()])
+            if val.len() == 0u64 {
+                return .Err("empty revision in `--bor-rev=`")
+            }
+            rev_opt = .Some(val)
+            i += 1u64
         } else {
-            return .Err("unknown verify krona argument: '${a}' (expected --dev, --release, or --bor <path>)")
+            return .Err("unknown verify krona argument: '${a}' (expected --dev, --release, --bor <path>, or --bor-rev <rev>)")
         }
     }
     let .Some(bor_dir) = bor_opt else {
@@ -86,7 +122,7 @@ pub fn parse_verify_krona_args(args: [str], env_bor_dir: Option<str>) -> Result<
     if trimmed.len() == 0u64 {
         return .Err("empty Bor checkout path: pass `--bor <path>` or set BLOOD_BOR_DIR")
     }
-    .Ok(KronaVerifyArgs { release, bor_dir: trimmed })
+    .Ok(KronaVerifyArgs { release, bor_dir: trimmed, bor_rev: rev_opt })
 }
 
 /// Parses the 64-character lowercase hex digest from `sha256sum` stdout.
@@ -102,22 +138,48 @@ pub fn parse_sha256sum_output(out: str) -> Result<str, str> {
     .Ok(digest)
 }
 
-/// Builds an isolated `PATH` with `cand_bin_dir` first, stripping any `~/.blood` / `/.blood`
-/// directory and any directory in `blocked_dirs` (e.g. directories containing an ambient `blood`
-/// binary such as `~/.local/bin`) so ambient binaries cannot be resolved silently.
-pub fn build_isolated_path(cand_bin_dir: str, ambient_path: str, home: str, blocked_dirs: [str]) -> str {
+/// Parses a companion `.provenance` file produced by `bfork build`.
+pub fn parse_build_provenance(text: str) -> Result<BuildProvenance, str> {
+    let sha: str = ""
+    let dirty: str = ""
+    let variant: str = ""
+    let sha256: str = ""
+    for raw in text.split("\n") {
+        let line: str = std.text.trim(raw)
+        if line.starts_with("sha=") { sha = line[4u64..line.len()].clone() }
+        else if line.starts_with("dirty=") { dirty = line[6u64..line.len()].clone() }
+        else if line.starts_with("variant=") { variant = line[8u64..line.len()].clone() }
+        else if line.starts_with("sha256=") { sha256 = line[7u64..line.len()].clone() }
+    }
+    if sha.len() < 40u64 || (dirty != "0" && dirty != "1") || (variant != "--dev" && variant != "--release") || !is_valid_sha256(sha256) {
+        return .Err("invalid or incomplete build provenance stamp; rebuild via `dev build`")
+    }
+    .Ok(BuildProvenance { sha, dirty, variant, sha256 })
+}
+
+/// Counts executed `python3 -B tools/` verification script invocations echoed by `make check-boot`.
+pub fn count_make_check_scripts(make_stdout: str) -> u64 {
+    let count: u64 = 0u64
+    for raw in make_stdout.split("\n") {
+        let line: str = std.text.trim(raw)
+        if line.starts_with("python3 -B tools/") {
+            count += 1u64
+        }
+    }
+    count
+}
+
+/// Builds an isolated `PATH` with `cand_bin_dir` first, stripping any `/.blood` directory and any
+/// directory in `blocked_dirs` (such as `~/.local/bin` containing an ambient `blood` binary) so
+/// ambient compilers cannot be resolved silently.
+pub fn build_isolated_path(cand_bin_dir: str, ambient_path: str, blocked_dirs: [str]) -> str {
     let parts: Vec<str> = []
     if cand_bin_dir.len() > 0u64 {
         parts.push(cand_bin_dir.clone())
     }
-    let home_blood: str = if home.len() > 0u64 { "${home}/.blood" } else { "" }
     for raw in ambient_path.split(":") {
         let entry: str = std.text.trim(raw)
-        if entry.len() == 0u64 { continue }
-        if entry.contains("/.blood") || entry.ends_with("/.blood") { continue }
-        if home_blood.len() > 0u64 && (entry == home_blood || entry.starts_with("${home_blood}/")) {
-            continue
-        }
+        if entry.len() == 0u64 || entry.contains("/.blood") { continue }
         let blocked: bool = for b in blocked_dirs {
             if b == entry { break true }
         } else { false }
@@ -156,13 +218,13 @@ pub fn patch_bor_makefile_for_freestanding(makefile_text: str) -> Result<(str, s
 pub fn format_krona_handoff_record(rec: KronaHandoffRecord) -> str {
     let out: str = "\n=== Krona Downstream Verification & Adoption Handoff Record ===\n"
     out.push("1. Compiler provenance:\n")
-    out.push("   - convesoft/blood SHA: ${rec.blood_sha}\n")
+    out.push("   - convesoft/blood SHA: ${rec.blood_sha} (dirty=${rec.blood_dirty})\n")
     out.push("   - build variant:       ${rec.variant}\n")
     out.push("   - binary path:         ${rec.blood_bin}\n")
     out.push("   - binary SHA-256:      ${rec.blood_sha256}\n")
     out.push("   - blood --version:     ${rec.blood_version}\n")
     out.push("   - scoped Clang:        ${rec.clang_version} (${rec.clang_path})\n")
-    out.push("   - PATH isolation:      ${rec.isolation_control}\n")
+    out.push("   - toolchain isolation: ${rec.isolation_control}\n")
     out.push("2. Pinned Bor revision:\n")
     out.push("   - convesoft/bor SHA:   ${rec.bor_sha}\n")
     out.push("   - source checkout:     ${rec.bor_source_dir}\n")
@@ -170,13 +232,13 @@ pub fn format_krona_handoff_record(rec: KronaHandoffRecord) -> str {
     out.push("3. Target configuration:\n")
     out.push("   - target flags:        ${rec.target_flags}\n")
     out.push("   - Makefile override:   ${rec.makefile_override}\n")
-    out.push("4. Verification evidence:\n")
-    out.push("   - host check/lint/test:${rec.host_tests_verdict}\n")
-    out.push("   - insn_check unit:     ${rec.insn_unit_tests_verdict}\n")
-    out.push("   - archive symbols:     ${rec.archive_symbol_verdict}\n")
-    out.push("   - linked symbols:      ${rec.linked_symbol_verdict}\n")
-    out.push("   - red-zone & ISA:      ${rec.redzone_isa_verdict}\n")
-    out.push("   - QEMU guest suite:    ${rec.qemu_suite_verdict}\n")
+    out.push("4. Verification evidence (Bor `dev verify boot` equivalent; C-only reuse/suite checks outside Blood target scope):\n")
+    out.push("   - host check/lint/test/build: ${rec.host_tests_verdict}\n")
+    out.push("   - insn_check unit:            ${rec.insn_unit_tests_verdict}\n")
+    out.push("   - archive symbols:            ${rec.archive_symbol_verdict}\n")
+    out.push("   - linked symbols:             ${rec.linked_symbol_verdict}\n")
+    out.push("   - red-zone & ISA:             ${rec.redzone_isa_verdict}\n")
+    out.push("   - boot & guest suite:         ${rec.qemu_suite_verdict}\n")
     out.push("5. Reproducibility:\n")
     out.push("   - replay command:      ${rec.replay_command}\n")
     out.push("   - scratch cleanup:     disposable TMPDIR checkout removed on exit\n")
@@ -188,6 +250,7 @@ priv fn run_krona_env(env: KronaEnv, program: str, args: [str], cwd: str) -> Res
     run_with_env_capture(
         [
             "-u", "BLOOD_CPU",
+            "BLOOD_TOOLCHAIN=local",
             "PATH=${env.isolated_path}",
             "BLOOD_CC=${env.cc}",
             "BLOOD_STD_STORE=${env.std_store}",
@@ -203,7 +266,8 @@ priv fn run_krona_env(env: KronaEnv, program: str, args: [str], cwd: str) -> Res
 priv fn verify_krona_archives_and_objects(bor_work: str) -> Result<(str, str, str), str> needs { std.sys.Process } {
     // 1. Archive-level undefined-symbol audit for build/krona.a and build/compat.a:
     // every undefined symbol must be either a declared Bor extern service / freestanding memory
-    // intrinsic or an intra-archive bare runtime `__blood_*` definition supplied by `rt.o`.
+    // intrinsic or an intra-archive Blood symbol (`__blood_*`, `blood$*`, `.fn_*`, `.blame_*`)
+    // defined within the same archive.
     let krona_ext: [str; 39] = [
         "krona_tx", "krona_rx",
         "krona_slice_start", "krona_slice_resume", "krona_slice_end",
@@ -248,9 +312,9 @@ priv fn verify_krona_archives_and_objects(bor_work: str) -> Result<(str, str, st
     let s_audit: DisasmAudit = require_clean_disasm("krona build/supervisor", "${bor_work}/build/supervisor")?
     let h_audit: DisasmAudit = require_clean_disasm("krona build/handler", "${bor_work}/build/handler")?
 
-    let ar_summary: str = "PASS (build/krona.a + build/compat.a: 0 leaked host symbols)"
-    let lnk_summary: str = "PASS (supervisor/unsupported/handler/compat-trace: 0 undefined symbols)"
-    let rz_summary: str = "PASS (0 red-zone / 0 SIMD/x87/TLS across kernel.o=${k_audit.instructions}, job.o=${j_audit.instructions}, supervisor=${s_audit.instructions}, handler=${h_audit.instructions} insns)"
+    let ar_summary: str = "PASS (`nm -u` + `nm -g --defined-only` on build/krona.a, build/compat.a: 0 leaked host symbols)"
+    let lnk_summary: str = "PASS (`nm -u` on build/supervisor, build/unsupported/supervisor, build/handler, build/compat-trace/handler: 0 undefined symbols)"
+    let rz_summary: str = "PASS (`objdump -d --no-show-raw-insn` on build/kernel.o=${k_audit.instructions}, build/job.o=${j_audit.instructions}, build/supervisor=${s_audit.instructions}, build/handler=${h_audit.instructions} insns: 0 red-zone, 0 SIMD/x87/TLS)"
     .Ok((ar_summary, lnk_summary, rz_summary))
 }
 
@@ -262,9 +326,16 @@ priv fn verify_krona_archives_and_objects(bor_work: str) -> Result<(str, str, st
 /// @mara verifies REQ-FREESTANDING-LINK-ABI
 /// @mara verifies REQ-FREESTANDING-HOSTED-PARITY
 priv fn cmd_verify_krona(root: str, cache_root: str, args: [str]) -> Result<u8, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
-    let env_bor: Option<str> = std.sys.Env.var("BLOOD_BOR_DIR")
-    let cfg: KronaVerifyArgs = parse_verify_krona_args(args, env_bor)?
-    let bor_src: str = cfg.bor_dir
+    let cfg: KronaVerifyArgs = parse_verify_krona_args(
+        args,
+        std.sys.Env.var("BLOOD_BOR_DIR"),
+        std.sys.Env.var("BLOOD_BOR_REV"),
+    )?
+    // Canonicalize Bor checkout path once so relative paths work from every working directory.
+    let bor_src: str = std.text.trim(must_ok(
+        "resolve Bor checkout root",
+        run_capture("git", ["-C", cfg.bor_dir.clone(), "rev-parse", "--show-toplevel"], "")?,
+    )?)
     for req_file in ["Makefile", "workspace.blood", "tools/insn_check.py", "tools/test_insn_check.py"] {
         if !file_exists("${bor_src}/${req_file}") {
             return .Err("Bor checkout '${bor_src}' is missing '${req_file}'")
@@ -279,18 +350,36 @@ priv fn cmd_verify_krona(root: str, cache_root: str, args: [str]) -> Result<u8, 
     if !file_exists(blood_bin) {
         return .Err("${blood_bin} not found; run `dev build` first")
     }
+    let prov_path: str = "${blood_bin}.provenance"
+    if !file_exists(prov_path) {
+        return .Err("${prov_path} not found; rebuild ${blood_bin} via `dev build` to stamp provenance")
+    }
+    let prov: BuildProvenance = parse_build_provenance(read_file_strict(prov_path)?)?
     let blood_sha: str = std.text.trim(must_ok("git rev-parse HEAD (blood)", run_capture("git", ["rev-parse", "HEAD"], root)?)?)
-    let bor_sha: str = std.text.trim(must_ok("git rev-parse HEAD (bor)", run_capture("git", ["rev-parse", "HEAD"], bor_src)?)?)
-    let bor_status_before: str = must_ok("git status (bor before)", run_capture("git", ["status", "--porcelain"], bor_src)?)?
-    let blood_ver: str = std.text.trim(must_ok("blood --version", run_capture(blood_bin, ["--version"], root)?)?)
     let blood_sha256: str = parse_sha256sum_output(must_ok("sha256sum blood", run_capture("sha256sum", [blood_bin.clone()], root)?)?)?
+    if prov.sha256 != blood_sha256 {
+        return .Err("candidate binary SHA-256 mismatch against ${prov_path}; rebuild via `dev build`")
+    }
+    if prov.variant != variant {
+        return .Err("candidate binary provenance variant '${prov.variant}' does not match requested '${variant}'")
+    }
+    if prov.sha != blood_sha {
+        return .Err("candidate binary was built from ${prov.sha}, but HEAD is ${blood_sha}; rebuild via `dev build`")
+    }
+    let blood_ver: str = std.text.trim(must_ok(
+        "blood --version",
+        run_with_env_capture(["BLOOD_TOOLCHAIN=local"], blood_bin, ["--version"], root)?,
+    )?)
 
-    std.sys.Stdio.eprintln("verify krona: blood=${blood_sha[0u64..12u64]} (${variant}, ${blood_ver}) bor=${bor_sha[0u64..12u64]}")
+    let bor_sha_before: str = std.text.trim(must_ok("git rev-parse HEAD (bor before)", run_capture("git", ["rev-parse", "HEAD"], bor_src)?)?)
+    let bor_status_before: str = must_ok("git status (bor before)", run_capture("git", ["status", "--porcelain"], bor_src)?)?
+
+    std.sys.Stdio.eprintln("verify krona: blood=${blood_sha[0u64..12u64]} (${variant}, dirty=${prov.dirty}, ${blood_ver}) bor=${bor_sha_before[0u64..12u64]}")
 
     let scratch: str = make_scratch_dir()?
     defer rm_rf(scratch)
 
-    // Isolate candidate compiler binary inside scratch/cand-bin and strip ambient ~/.blood from PATH.
+    // Isolate candidate compiler binary inside scratch/cand-bin and strip ambient blood dirs from PATH.
     let cand_dir: str = "${scratch}/cand-bin"
     let empty_dir: str = "${scratch}/empty-bin"
     let _ = mkdir_strict(cand_dir)?
@@ -303,7 +392,6 @@ priv fn cmd_verify_krona(root: str, cache_root: str, args: [str]) -> Result<u8, 
     }
 
     let ambient_path: str = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
-    let home: str = std.sys.Env.var("HOME") ?? ""
     let blocked_dirs: Vec<str> = []
     for raw in ambient_path.split(":") {
         let entry: str = std.text.trim(raw)
@@ -311,10 +399,10 @@ priv fn cmd_verify_krona(root: str, cache_root: str, args: [str]) -> Result<u8, 
             blocked_dirs.push(entry)
         }
     }
-    let isolated_path: str = build_isolated_path(cand_dir, ambient_path, home, blocked_dirs.view_of())
-    let neg_path: str = build_isolated_path(empty_dir, ambient_path, home, blocked_dirs.view_of())
+    let isolated_path: str = build_isolated_path(cand_dir, ambient_path, blocked_dirs.view_of())
+    let neg_path: str = build_isolated_path(empty_dir, ambient_path, blocked_dirs.view_of())
 
-    // Provenance negative control: without cand-bin, `blood` MUST NOT resolve to ambient ~/.blood/default.
+    // Provenance negative control 1: without cand-bin, `blood` MUST NOT resolve to ambient PATH/default.
     let _ = must_fail(
         "ambient blood fallback negative control",
         run_with_env_capture(["PATH=${neg_path}"], "which", ["blood"], scratch)?,
@@ -327,22 +415,38 @@ priv fn cmd_verify_krona(root: str, cache_root: str, args: [str]) -> Result<u8, 
     if resolved_blood != cand_blood {
         return .Err("isolated PATH resolved blood to '${resolved_blood}', expected '${cand_blood}'")
     }
-    let isolation_verdict: str = "PASS (which blood -> ${cand_blood}; empty-bin negative control refused ambient fallback)"
-    std.sys.Stdio.eprintln("verify krona: [PASS] compiler provenance & isolated PATH negative control")
+
+    // Provenance negative control 2: under a mismatched workspace `toolchain: "0.0.25"` pin,
+    // `BLOOD_TOOLCHAIN=local` must keep running the candidate binary instead of execing `~/.blood/toolchains/`.
+    let pin_dir: str = "${scratch}/pin-check"
+    let _ = mkdir_strict(pin_dir)?
+    let _ = write_file_strict("${pin_dir}/workspace.blood", "Workspace { members: [], toolchain: \"0.0.25\" }\n")?
+    let pinned_ver: str = std.text.trim(must_ok(
+        "BLOOD_TOOLCHAIN=local pin control",
+        run_with_env_capture(["BLOOD_TOOLCHAIN=local", "PATH=${isolated_path}"], "blood", ["--version"], pin_dir)?,
+    )?)
+    if pinned_ver != blood_ver {
+        return .Err("BLOOD_TOOLCHAIN=local control dispatched to '${pinned_ver}', expected '${blood_ver}'")
+    }
+    let isolation_verdict: str = "PASS (BLOOD_TOOLCHAIN=local; which blood -> ${cand_blood}; empty-bin PATH control + mismatched 0.0.25 workspace-pin control blocked ambient ~/.blood fallback)"
+    std.sys.Stdio.eprintln("verify krona: [PASS] compiler provenance, PATH isolation, and toolchain-pin negative controls")
 
     // Seal fork-matched std-store for the candidate binary.
     let std_store: str = "${scratch}/std-store"
     std.sys.Stdio.eprintln("verify krona: sealing fork std-store")
     let _ = must_ok("build --std-store", run_with_env_capture(
-        ["BLOOD_CC=${cc}", "BLOOD_STD_STORE=0"],
+        ["BLOOD_TOOLCHAIN=local", "BLOOD_CC=${cc}", "BLOOD_STD_STORE=0"],
         cand_blood,
         ["build", "--std-store", std_store.clone()],
         root,
     )?)?
 
-    // Disposable clone of Bor at its exact committed HEAD (never touches bor_src).
+    // Disposable clone of Bor at its exact committed HEAD (or requested --bor-rev), never touching bor_src.
     let bor_work: str = "${scratch}/bor"
     let _ = must_ok("git clone disposable bor", run_capture("git", ["clone", "--quiet", "--no-hardlinks", bor_src.clone(), bor_work.clone()], scratch)?)?
+    if cfg.bor_rev is .Some(rev) {
+        let _ = must_ok("git checkout ${rev}", run_capture("git", ["checkout", "--quiet", rev.clone()], bor_work)?)?
+    }
     let bor_tested_sha: str = std.text.trim(must_ok("git rev-parse HEAD (bor clone)", run_capture("git", ["rev-parse", "HEAD"], bor_work)?)?)
     let mk_orig: str = read_file_strict("${bor_work}/Makefile")?
     let (mk_patched, mk_note) = patch_bor_makefile_for_freestanding(mk_orig)?
@@ -355,12 +459,13 @@ priv fn cmd_verify_krona(root: str, cache_root: str, args: [str]) -> Result<u8, 
         bor_db: "${scratch}/bor-db",
     }
 
-    // 1. Bor host checks, lint, and unit tests.
+    // 1. Bor host checks, lint, tests, and host greeting build (matching Bor `dev verify boot` prerequisites).
     let _ = must_ok("bor blood check", run_krona_env(kenv, "blood", ["check"], bor_work)?)?
     let _ = must_ok("bor blood lint", run_krona_env(kenv, "blood", ["lint"], bor_work)?)?
     let host_test_out: str = must_ok("bor blood test", run_krona_env(kenv, "blood", ["test"], bor_work)?)?
-    let host_verdict: str = " PASS (check + lint + test: ${std.text.trim(host_test_out)})"
-    std.sys.Stdio.eprintln("verify krona: [PASS] Bor host check, lint, and tests")
+    let _ = must_ok("bor blood build -o build/krona", run_krona_env(kenv, "blood", ["build", "-o", "build/krona"], bor_work)?)?
+    let host_verdict: str = "PASS (`blood check`, `blood lint`, `blood build -o build/krona`, `blood test`: ${std.text.trim(host_test_out)})"
+    std.sys.Stdio.eprintln("verify krona: [PASS] Bor host check, lint, tests, and host build")
 
     // 2. Bor tools/test_insn_check.py unit suite (Python unittest writes summary to stderr).
     let insn_out: std.sys.Output = run_krona_env(kenv, "python3", ["-B", "tools/test_insn_check.py"], bor_work)?
@@ -373,29 +478,34 @@ priv fn cmd_verify_krona(root: str, cache_root: str, args: [str]) -> Result<u8, 
     } else {
         "exit 0"
     }
-    let insn_verdict: str = "PASS (tools/test_insn_check.py: ${insn_detail})"
+    let insn_verdict: str = "PASS (`python3 -B tools/test_insn_check.py`: ${insn_detail})"
     std.sys.Stdio.eprintln("verify krona: [PASS] Bor tools/test_insn_check.py")
 
     // 3. Full Bor EFI/compat builds, link-time tools/insn_check.py across all 5 image variants,
-    // and all 20 QEMU guest verification checks (`make check-boot`).
-    std.sys.Stdio.eprintln("verify krona: building Krona EFI/compat images and running make check-boot (20 QEMU guests)...")
-    let _ = must_ok("bor make check-boot", run_krona_env(kenv, "make", ["check-boot"], bor_work)?)?
-    std.sys.Stdio.eprintln("verify krona: [PASS] Bor make check-boot (5 EFI image variants, tools/insn_check.py, 20 QEMU guests)")
+    // and full QEMU boot/guest verification suite (`make check-boot`).
+    std.sys.Stdio.eprintln("verify krona: building Krona EFI/compat images and running make check-boot...")
+    let boot_stdout: str = must_ok("bor make check-boot", run_krona_env(kenv, "make", ["check-boot"], bor_work)?)?
+    let n_scripts: u64 = count_make_check_scripts(boot_stdout)
+    let boot_verdict: str = "PASS (`make check-boot` exit 0: ${n_scripts} check scripts across check-guests, check-builds, check-merge, check-uxn, including link-time `tools/insn_check.py` on kernel.o, job.o, userspace binaries, and `--linked %/krona.so`)"
+    std.sys.Stdio.eprintln("verify krona: [PASS] Bor make check-boot (${n_scripts} check scripts across 5 EFI image variants)")
 
     // 4. Direct archive/linked symbol and red-zone/ISA audits on built Krona artifacts.
     let (ar_verdict, lnk_verdict, rz_verdict) = verify_krona_archives_and_objects(bor_work)?
     std.sys.Stdio.eprintln("verify krona: [PASS] archives/linked/red-zone: ${ar_verdict}; ${lnk_verdict}; ${rz_verdict}")
 
-    // 5. Verify source Bor checkout remained completely untouched.
+    // 5. Verify source Bor checkout remained completely untouched (both working tree and HEAD).
+    let bor_sha_after: str = std.text.trim(must_ok("git rev-parse HEAD (bor after)", run_capture("git", ["rev-parse", "HEAD"], bor_src)?)?)
     let bor_status_after: str = must_ok("git status (bor after)", run_capture("git", ["status", "--porcelain"], bor_src)?)?
-    if bor_status_before != bor_status_after {
+    if bor_status_before != bor_status_after || bor_sha_before != bor_sha_after {
         return .Err("source Bor checkout changed during verification!")
     }
-    let clean_note: str = if bor_status_after.len() == 0u64 { "PASS (git status clean before and after)" } else { "PASS (git status unchanged before and after)" }
+    let clean_note: str = if bor_status_after.len() == 0u64 { "PASS (git status clean and HEAD unchanged before and after)" } else { "PASS (git status and HEAD unchanged before and after)" }
 
-    let replay: str = "BLOOD_BOR_DIR=${bor_src} dev verify krona"
+    let replay_task: str = if cfg.release { "dev verify krona-release" } else { "dev verify krona" }
+    let replay: str = "BLOOD_BOR_DIR=${bor_src} BLOOD_BOR_REV=${bor_tested_sha} ${replay_task}"
     let record: str = format_krona_handoff_record(KronaHandoffRecord {
         blood_sha,
+        blood_dirty: prov.dirty,
         variant,
         blood_bin,
         blood_sha256,
@@ -406,14 +516,14 @@ priv fn cmd_verify_krona(root: str, cache_root: str, args: [str]) -> Result<u8, 
         bor_sha: bor_tested_sha,
         bor_source_dir: bor_src,
         bor_clean_before_after: clean_note,
-        target_flags: "--target x86_64-unknown-none --release --emit staticlib (BLOOD_CPU unset)",
+        target_flags: "--target x86_64-unknown-none --release --emit staticlib (BLOOD_CPU unset, BLOOD_TOOLCHAIN=local)",
         makefile_override: mk_note,
         host_tests_verdict: host_verdict,
         insn_unit_tests_verdict: insn_verdict,
         archive_symbol_verdict: ar_verdict,
         linked_symbol_verdict: lnk_verdict,
         redzone_isa_verdict: rz_verdict,
-        qemu_suite_verdict: "PASS (`make check-boot`: check-guests + check-builds + check-merge + check-uxn, 20 QEMU guests)",
+        qemu_suite_verdict: boot_verdict,
         replay_command: replay,
     })
     std.sys.Stdio.eprintln(record)
