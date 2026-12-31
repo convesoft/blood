@@ -132,10 +132,30 @@ pub fn is_broken_clang_23(v: ClangVersion) -> bool {
     !v.is_apple && v.major == 23u64 && v.minor == 1u64 && v.patch <= 6u64
 }
 
+/// Clang selection policy: `Auto` accepts any safe host or cached Clang 16+,
+/// whereas `Pinned` (`BLOOD_FORK_PIN_CLANG=1`) requires the cached `LLVM_VERSION` binary.
+@derive(Copy, std.Eq)
+pub enum ClangPinMode {
+    Auto,
+    Pinned,
+}
+
+/// True when `v` matches the pinned upstream LLVM release (`LLVM_VERSION`, e.g. 23.1.8).
+/// @mara implements REQ-FORK-TOOLCHAIN
+pub fn is_pinned_llvm_version(v: ClangVersion) -> bool {
+    let want: Option<ClangVersion> = parse_clang_version("clang version ${LLVM_VERSION}")
+    match want {
+        .Some(w) => !v.is_apple && v.major == w.major && v.minor == w.minor && v.patch == w.patch,
+        .None => false,
+    }
+}
+
 /// Selects a safe Clang driver from `candidates` (`ExplicitEnv` > `ScopedCache` > `HostPath`).
 /// Refuses Clang 23.1.0..=23.1.6 drivers and drivers below Clang 16 unless `allow_broken` is true.
+/// When `pin_mode` is `ClangPinMode.Pinned` (`BLOOD_FORK_PIN_CLANG=1`), skips `HostPath` and
+/// requires the `ScopedCache` driver to match `LLVM_VERSION` unless an explicit `BLOOD_CC` override is set.
 /// @mara implements REQ-FORK-TOOLCHAIN
-pub fn select_clang_driver(candidates: [ClangCandidate], allow_broken: bool) -> Result<str, str> {
+pub fn select_clang_driver(candidates: [ClangCandidate], allow_broken: bool, pin_mode: ClangPinMode = .Auto) -> Result<str, str> {
     let broken_seen: Option<str> = .None
     for cand in candidates {
         if cand.source is .ExplicitEnv {
@@ -150,6 +170,23 @@ pub fn select_clang_driver(candidates: [ClangCandidate], allow_broken: bool) -> 
             }
             return .Ok(cand.path.clone())
         }
+    }
+    if pin_mode is .Pinned {
+        let wrong_cache: Option<str> = .None
+        for cand in candidates {
+            if !(cand.source == ClangSource.ScopedCache) { continue }
+            let .Some(ver) = parse_clang_version(cand.banner) else { continue }
+            if is_pinned_llvm_version(ver) {
+                return .Ok(cand.path.clone())
+            }
+            if wrong_cache is .None {
+                wrong_cache = .Some("${cand.path} (Clang ${ver.major}.${ver.minor}.${ver.patch})")
+            }
+        }
+        if wrong_cache is .Some(desc) {
+            return .Err("cached scoped Clang at ${desc} does not match pinned Clang ${LLVM_VERSION}; run `dev setup`")
+        }
+        return .Err("pinned scoped Clang ${LLVM_VERSION} driver not found in cache; run `dev setup`")
     }
     for source in [ClangSource.ScopedCache, ClangSource.HostPath] {
         for cand in candidates {
@@ -458,6 +495,7 @@ priv fn resolve_seed_blood(root: str, cache_root: str) -> Result<str, str> needs
 
 priv fn resolve_safe_clang(cache_root: str) -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let allow_broken: bool = std.sys.Env.var("BLOOD_FORK_ALLOW_BROKEN_CLANG") is .Some(v) && v == "1"
+    let pin_mode: ClangPinMode = if std.sys.Env.var("BLOOD_FORK_PIN_CLANG") is .Some(v) && v == "1" { .Pinned } else { .Auto }
     let cands: Vec<ClangCandidate> = []
     if std.sys.Env.var("BLOOD_CC") is .Some(cc) && cc.len() > 0u64 {
         let banner: str = probe_clang(cc) ?? ""
@@ -474,7 +512,7 @@ priv fn resolve_safe_clang(cache_root: str) -> Result<str, str> needs { std.sys.
             cands.push(ClangCandidate { path: host_cc, source: ClangSource.HostPath, banner })
         }
     }
-    select_clang_driver(cands.view_of(), allow_broken)
+    select_clang_driver(cands.view_of(), allow_broken, pin_mode)
 }
 
 priv fn make_scratch_dir() -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
@@ -556,7 +594,12 @@ priv fn ensure_scoped_llvm(cache_root: str) -> Result<str, str> needs { std.sys.
             return .Err("cannot create ${path}: ${kind}")
         },
     }
-    let untar_rc: u8 = run_inherit("tar", ["-I", "zstd --long=31", "-xf", tarball.clone(), "--strip-components=1", "-C", stage.clone()], "")?
+    let untar_rc: u8 = run_inherit("tar", [
+        "-I", "zstd --long=31", "-xf", tarball.clone(), "--strip-components=1",
+        "--wildcards", "-C", stage.clone(),
+        "*/bin/clang", "*/bin/clang-[0-9]*", "*/bin/lld", "*/bin/ld.lld",
+        "*/bin/llvm-ar", "*/bin/llvm-objcopy", "*/lib/clang/*",
+    ], "")?
     rm_rf(scratch)
     if untar_rc != 0u8 {
         rm_rf(stage)

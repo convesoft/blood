@@ -1,0 +1,95 @@
+# Fork-owned GitHub Actions CI workflow for convesoft/blood.
+# Runs `dev checks` and `dev verify freestanding` on pull requests and `main`.
+# Never modifies or enables inherited upstream workflows; never runs `dev verify krona`
+# (convesoft/bor is private); never publishes releases or deploys sites.
+# @mara enforces REQ-FORK-CI
+name: Fork CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  fork-ci:
+    name: Fork checks and freestanding verification
+    if: github.repository == 'convesoft/blood'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      # Pin Clang to the SHA-256-verified LLVM 23.1.8 toolchain managed by tools/fork/bfork.blood.
+      # `dev setup` still builds `target/fork/bfork` itself with host Clang before resolving 23.1.8.
+      BLOOD_FORK_PIN_CLANG: "1"
+      # Fetch the pinned bootstrap seed directly from upstream releases.
+      BLOOD_RELEASE_REPO: anomalyco/blood
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Configure disk-backed TMPDIR
+        run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26 # Mara requires Node.js 26.1 or later
+          package-manager-cache: false
+
+      - name: Install dev, Mara, and zban
+        # Only dev and zban may run their postinstall scripts, which place their native binaries.
+        run: |
+          npm install --global --ignore-scripts \
+            @convesoft/dev@0.5.1 \
+            @convesoft/mara@0.4.1-rc.6 \
+            @convesoft/zban@2.0.0-rc.7
+          npm rebuild --global \
+            --allow-scripts=@convesoft/dev \
+            --allow-scripts=@convesoft/zban \
+            @convesoft/dev @convesoft/zban
+
+      # Restore cached scoped Clang 23.1.8 (~664 MB selective extraction).
+      # On a cache miss, `bfork setup` downloads LLVM-23.1.8-Linux-X64.tar.zst and verifies its
+      # SHA-256 digest from tools/fork/bfork.blood; on a cache hit, `bfork` checks the 23.1.8
+      # version banner (PR runs cannot write to `main`'s cache scope).
+      - name: Restore scoped Clang 23.1.8 cache
+        id: llvm-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/blood-fork/llvm-*
+          key: fork-llvm-${{ runner.os }}-${{ hashFiles('tools/fork/bfork.blood') }}
+
+      - name: Check host prerequisites
+        run: dev doctor
+
+      - name: Run dev setup
+        # Unset GITHUB_PATH so upstream seed.sh does not export a relative target/fork/seed path.
+        # Retry bounded times for transient GitHub 503 responses during grammar/seed/LLVM fetches.
+        run: |
+          for wait in 5 20 60 0; do
+            if env -u GITHUB_PATH dev setup; then break; fi
+            if [ "$wait" = 0 ]; then exit 1; fi
+            sleep "$wait"
+          done
+
+      - name: Save scoped Clang 23.1.8 cache
+        if: steps.llvm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/blood-fork/llvm-*
+          key: fork-llvm-${{ runner.os }}-${{ hashFiles('tools/fork/bfork.blood') }}
+
+      - name: Run dev checks
+        # On pull requests, origin/main..HEAD checks the PR diff; on pushes to main, the diff
+        # against origin/main is empty while whole-tree Kaizen, assumptions, and tests still run.
+        run: dev checks
+
+      - name: Run dev verify freestanding
+        run: dev verify freestanding
