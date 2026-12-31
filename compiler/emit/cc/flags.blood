@@ -280,6 +280,7 @@ pub fn cc_lto_policy_for(cc_path: str, target: str, purpose: blood.drive_core.Em
 /// are honored.
 pub fn cc_lto_policy_with(cc_path: str, target: str, purpose: blood.drive_core.EmitPurpose, kind: blood.drive_core.LinkKind, override_lto: Option<blood.drive_core.LtoMode>) -> blood.drive_core.LtoMode needs { std.os.Libc } {
     let Option.Some { value: pt } = cc_target_resolved(target) else { return blood.drive_core.LtoMode.Off }
+    if pt.is_bare() { return blood.drive_core.LtoMode.Off }
     if pt.is_wasm() && purpose is blood.drive_core.EmitPurpose.Release && override_lto is Option.None && blood.drive_core.link_cc_is_clang(cc_path) {
         return blood.drive_core.LtoMode.Thin
     }
@@ -295,6 +296,7 @@ pub fn cc_lto_policy_with(cc_path: str, target: str, purpose: blood.drive_core.E
 /// on whether an Android host clang has an `ld.lld` and may emit LTO.
 pub fn cc_lto_policy_with_raw(raw_cc: str, resolved_cc: str, target: str, purpose: blood.drive_core.EmitPurpose, kind: blood.drive_core.LinkKind, override_lto: Option<blood.drive_core.LtoMode>) -> blood.drive_core.LtoMode needs { std.os.Libc } {
     let Option.Some { value: pt } = cc_target_resolved(target) else { return blood.drive_core.LtoMode.Off }
+    if pt.is_bare() { return blood.drive_core.LtoMode.Off }
     if raw_cc == resolved_cc || !pt.is_elf() {
         return cc_lto_policy_with(resolved_cc, target, purpose, kind, override_lto)
     }

@@ -2273,6 +2273,38 @@ test "link_lto_args_for forwards optimization level on ELF, Mach-O, and COFF and
     }
 }
 
+/// A bare ELF target builds only static archives: every image kind is refused, and its link argv
+/// carries no hosted Linux ELF runtime, relro, lld or relocation-packing flags.
+test "drive test_runner: bare ELF targets allow only static archives and name no hosted ELF flags" {
+    assert link_is_elf_archive(NONE_X64) && !link_is_linux_elf(NONE_X64)
+    assert link_bare_refusal(NONE_X64, .StaticLib) is .None
+    for kind in [LinkKind.Executable, LinkKind.CDylib, LinkKind.Dylib, LinkKind.HostExport] {
+        assert link_bare_refusal(NONE_X64, kind) is .Some
+    }
+    for kind in [LinkKind.Executable, LinkKind.HostExport, LinkKind.Dylib, LinkKind.CDylib, LinkKind.StaticLib] {
+        assert link_bare_refusal(LINUX_X64, kind) is .None
+    }
+    assert link_bare_build_knob_refusal(NONE_X64, .None, "") is .None
+    assert link_bare_build_knob_refusal(NONE_X64, .Some(.Off), "") is .None
+    assert link_bare_build_knob_refusal(NONE_X64, .Some(.Thin), "") is .Some(("--lto", _))
+    assert link_bare_build_knob_refusal(NONE_X64, .Some(.Full), "") is .Some(("--lto", _))
+    assert link_bare_build_knob_refusal(NONE_X64, .None, "kern") is .Some(("--rt-prefix", _))
+    assert link_bare_build_knob_refusal(LINUX_X64, .Some(.Thin), "kern") is .None
+    let argv = link_argv(
+        LinkPlan { objects: ["/o/a.o"], out_path: "out/app", purpose: EmitPurpose.Release, target: NONE_X64 },
+        LinkInputs {},
+        "out/app.rsp",
+        "out/app.tmp",
+        LinkLld.Lld,
+    )
+    for a in [
+        "-Wl,-z,relro,-z,now", "-lm", "-ldl", "-lpthread", "-fuse-ld=lld", "-Wl,--icf=safe",
+        "-Wl,-z,pack-relative-relocs", "-Wl,-z,nopack-relative-relocs",
+    ] {
+        assert !argv.contains(a)
+    }
+}
+
 test "wasm_stack_size_error validates bounds and link_wasm_argv keeps --stack-first" {
     for ok in [16u64, 65_536u64, WASM_DEFAULT_STACK_SIZE.to_u64(), 2_097_152u64, WASM32_MAX_STACK_SIZE.to_u64()] {
         assert wasm_stack_size_error(ok) is .None

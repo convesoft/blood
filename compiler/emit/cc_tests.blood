@@ -9414,3 +9414,27 @@ test "emit_cc_clang_identity_with rejects explicit LTO/PGO on non-Clang driver b
         assert ok_pgo.flags.contains("-fprofile-generate")
     }
 }
+
+/// Bare-metal x86-64 stays on the clang child path for Dev, Test and Release, takes the generic
+/// x86-64 baseline, and keys objects apart from the hosted Linux target.
+test "a bare x86_64 target stays on clang, takes the x86-64 baseline, and keys objects apart from Linux" {
+    provide { std.os.Libc } {
+        assert !dev_build_in_process_for("x86_64-unknown-none")
+        assert !test_build_in_process_for("x86_64-unknown-none")
+        assert !release_build_in_process_with("x86_64-unknown-none", blood.drive_core.LtoMode.Off, blood.drive_core.PgoMode.Off)
+        assert emit_cc_cpu_flag_for("x86_64-unknown-none", "") == .Some("-march=x86-64")
+        assert cc_lto_policy_with("clang", "x86_64-unknown-none", blood.drive_core.EmitPurpose.Release, blood.drive_core.LinkKind.StaticLib, .Some(blood.drive_core.LtoMode.Thin)) is blood.drive_core.LtoMode.Off
+        assert cc_lto_policy_with_raw("clang", "/usr/bin/clang", "x86_64-unknown-none", blood.drive_core.EmitPurpose.Release, blood.drive_core.LinkKind.StaticLib, .Some(blood.drive_core.LtoMode.Full)) is blood.drive_core.LtoMode.Off
+        let bare = CcIdentity {
+            version: "clang 23",
+            target: "x86_64-unknown-none",
+            flags: ["-O3", "-march=x86-64"],
+        }
+        let linux = CcIdentity {
+            version: "clang 23",
+            target: "x86_64-unknown-linux-gnu",
+            flags: ["-O3", "-march=x86-64"],
+        }
+        assert !blood.Hash.of_def(emit_obj_key(bare, "same-ir")).eq(blood.Hash.of_def(emit_obj_key(linux, "same-ir")))
+    }
+}

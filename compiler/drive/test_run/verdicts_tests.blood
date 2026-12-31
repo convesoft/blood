@@ -4245,3 +4245,29 @@ test "K2 verdicts: engine-bound cones stay on one engine and reject VM-to-native
         }
     }
 }
+
+test "K2 verdicts: bare target context needs no hosted ELF linker and differs from linux ELF" {
+    if std.os.target_os() == 2u8 { return }
+    provide { std.os.Libc, std.sys.SystemFs } {
+        let saved = bp_save_env(["BLOOD_CC", "PATH"])
+        defer { bp_restore_env(saved) }
+        let dir = std.os.temp_dir(sse_tmp(), "k2-verdict-bare")?
+        defer { std.os.remove_all(dir) ?? () }
+        let fake_cc = "$dir/clang"
+        std.sys.Fs.write(fake_cc, std.bytes.of_str("fake-clang\n"))?
+        kv_make_exec(fake_cc)?
+        blood.drive_core.host_setenv("BLOOD_CC", fake_cc)
+
+        let id = blood.emit.BinaryIdentity.from_hash(blood.query.cd_hash(93), "")?
+        let lib_hash = kv_hash("std")
+        let policy = blood.runner.TestPolicy {}
+        // Bare ELF has no hosted linker to prove, so it answers `.Some` without any ld.lld beside clang.
+        let .Some(ctx_bare) = k2_verdict_context_with_hw(id, lib_hash, "x86_64-unknown-none", policy, K2VerdictContextOpts { direct: false, write_memo: false, host_crypto_hw: k2_host_crypto_hw_mask() }) else { assert false; return }
+        // A fake ld.lld sibling makes the hosted Linux target provable without spawning clang.
+        std.sys.Fs.write("$dir/ld.lld", std.bytes.of_str("fake-lld\n"))?
+        kv_make_exec("$dir/ld.lld")?
+        let .Some(ctx_linux) = k2_verdict_context_with_hw(id, lib_hash, "x86_64-unknown-linux-gnu", policy, K2VerdictContextOpts { direct: false, write_memo: false, host_crypto_hw: k2_host_crypto_hw_mask() }) else { assert false; return }
+        assert ctx_bare != ctx_linux
+        assert k2_verdict_context_with_hw(id, lib_hash, "x86_64-unknown-none", policy, K2VerdictContextOpts { direct: false, write_memo: false, host_crypto_hw: k2_host_crypto_hw_mask() }) == .Some(ctx_bare)
+    }
+}

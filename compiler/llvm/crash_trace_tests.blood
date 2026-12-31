@@ -56,8 +56,8 @@ priv fn crash_layouts_eq(a: CrashTargetLayout, b: CrashTargetLayout) -> bool {
         && a.map_anon == b.map_anon && a.ss_disable == b.ss_disable
 }
 
-test "posix_crash_target_layout covers all 18 targets exhaustively with valid POSIX bounds" {
-    assert TARGET_PROFILES.len == 18u64
+test "posix_crash_target_layout covers all 19 targets exhaustively with valid POSIX bounds" {
+    assert TARGET_PROFILES.len() == 19
     let apple_ref = crash_target_layout(LlvmTarget.Aarch64MacOs)
     let posix_count: u64 = 0u64
     let apple_count: u64 = 0u64
@@ -67,7 +67,7 @@ test "posix_crash_target_layout covers all 18 targets exhaustively with valid PO
         let flat = crash_target_layout(t)
         let want_ret_sub: u64 = if target_is_arm64(t) { 4u64 } else { 1u64 }
         assert flat.ret_sub == want_ret_sub
-        if target_is_windows(t) || target_is_wasm(t) {
+        if target_is_windows(t) || target_is_wasm(t) || target_is_bare(t) {
             assert posix_crash_target_layout(t) is .None
             assert flat.sa_size == 0u64 && flat.sigbus == 0
             non_posix_count += 1u64
@@ -85,7 +85,16 @@ test "posix_crash_target_layout covers all 18 targets exhaustively with valid PO
             posix_count += 1u64
         }
     }
-    assert posix_count == 14u64 && apple_count == 10u64 && non_posix_count == 4u64
+    assert posix_count == 14u64 && apple_count == 10u64 && non_posix_count == 5u64
+}
+
+test "bare x86_64-none crash layout is zeroed and emits no-op crash stubs without POSIX setup" {
+    assert crash_target_layout(LlvmTarget.X86_64None).sa_size == 0u64
+    let ir = ""
+    push_crash_unwind_runtime(mut ir, "hidden ", LlvmTarget.X86_64None, true, .Library, .Local)
+    assert ir.contains("define hidden void @__blood_crash_handler(i32 %signo, ptr %info, ptr %uc) cold noinline #0 {\nentry:\n  ret void\n}")
+    assert ir.contains("define hidden void @__blood_rt_thread_init() cold noinline #0 {\nentry:\n  ret void\n}")
+    assert !ir.contains("sigaction") && !ir.contains("sigaltstack") && !ir.contains("@llvm.global_ctors")
 }
 
 test "unit_rt_ir emits async-signal-safe crash unwinder for Linux and macOS and omits ctors in library mode" {
@@ -1826,6 +1835,7 @@ test "POSIX executable runtime reserves closed stdio descriptors before startup 
         "aarch64-pc-windows-msvc",
         "wasm32-unknown-unknown",
         "wasm32-wasip1",
+        "x86_64-unknown-none",
     ]
     for triple in non_posix {
         let ir = unit_rt_ir(RtInput {

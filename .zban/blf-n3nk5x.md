@@ -60,3 +60,8 @@ Non-goals:
 ## Relevant Mara IDs
 
 - `GOAL-2`, `REQ-FREESTANDING-NO-HOST-RT`, `REQ-FREESTANDING-ISA-ABI`, `REQ-FREESTANDING-TRAPS`, `REQ-FREESTANDING-LINK-ABI`, `ADR-5`, `ADR-6`
+
+## Architectural direction (preferred starting points, subject to engineering validation)
+
+- **Compiler adoption:** Require both fork verification suites (`dev checks` + `dev verify freestanding`), reproducible compiler provenance (exact SHA, build variant, binary SHA-256, `blood --version`, scoped Clang version, isolated `PATH` negative control), and independent Bor verification before recommending downstream adoption.
+- **Upstream compatibility:** Keep Krona-specific policy in Bor (`ADR-5`) and preserve a practical path back to official upstream releases.

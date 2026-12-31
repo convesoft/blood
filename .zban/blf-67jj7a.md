@@ -77,3 +77,8 @@ Non-goals:
 ## Relevant Mara IDs
 
 - `GOAL-2`, `REQ-FREESTANDING-TRAPS`, `REQ-FREESTANDING-NO-HOST-RT`, `REQ-FREESTANDING-HOSTED-PARITY`, `ADR-5`, `ADR-6`
+
+## Architectural direction (preferred starting points, subject to engineering validation)
+
+- **Freestanding traps:** Prefer `ud2` as the initial zero-dependency trap mechanism. Preserve diagnostic information where practical. Introduce configurable trap hooks when a concrete consumer requires them. Preserve language safety checks and typed failure semantics.
+- **Upstream compatibility:** Minimize divergence, reuse existing compiler abstractions, and preserve a practical path back to official upstream releases.

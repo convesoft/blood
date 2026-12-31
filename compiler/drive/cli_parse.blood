@@ -717,6 +717,11 @@ priv fn parse_verb_operands(kind: CommandVerb, verb: str, split: SplitFlags) -> 
                                 fail CliError.BadOperand { verb: verb.clone(), arg: flag, want: reason, refusal: true }
                             }
                         }
+                        if parsed_target is .Some(bt) {
+                            if blood.drive_core.link_bare_build_knob_refusal(bt, lto, rt_prefix) is .Some((flag, reason)) {
+                                fail CliError.BadOperand { verb: verb.clone(), arg: flag, want: reason, refusal: true }
+                            }
+                        }
                     }
                     let wasm_stack_size: Option<u32> = match split.values.lookup("--wasm-stack-size") {
                         .Some(raw) => {

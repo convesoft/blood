@@ -2397,6 +2397,7 @@ test "a link proof rejects a COFF target of another OS before probing tools" {
     assert !link_proof_target_supported(coff_only, .Wasm)
     assert !link_proof_target_supported(compiler.target_profile(.X86_64Linux), .Musl)
     assert !link_proof_target_supported(compiler.target_profile(.Aarch64Android), .Android)
+    assert !link_proof_target_supported(compiler.target_profile(.X86_64None), .Bare)
     assert link_proof_target_supported(compiler.target_profile(.X86_64Linux), .Gnu)
     assert link_proof_target_supported(compiler.target_profile(.Aarch64MacOs), .Darwin)
     assert link_proof_target_supported(compiler.target_profile(.Wasm32Unknown), .Wasm)

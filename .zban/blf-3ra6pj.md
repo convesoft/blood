@@ -61,3 +61,8 @@ Non-goals:
 ## Relevant Mara IDs
 
 - `GOAL-2`, `REQ-FREESTANDING-TARGET`, `REQ-FREESTANDING-NO-HOST-RT`, `REQ-FREESTANDING-ISA-ABI`, `REQ-FREESTANDING-TRAPS`, `REQ-FREESTANDING-LINK-ABI`, `REQ-FREESTANDING-HOSTED-PARITY`, `ADR-6`, `RISK-REDZONE-AUDIT-GAP`
+
+## Architectural direction (preferred starting points, subject to engineering validation)
+
+- **Red-zone discipline:** Require explicit verification with negative controls. Bor's current instruction checker (`tools/insn_check.py`) does not detect red-zone accesses; its official 0.0.28 baseline recorded 270 leaf red-zone accesses with kernel interrupts disabled. `dev verify freestanding` must verify zero red-zone accesses directly with a failing negative control.
+- **Upstream compatibility:** Keep fork verification under `tools/fork/` per `ADR-6` without marking upstream `compiler/` files.

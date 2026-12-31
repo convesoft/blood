@@ -903,7 +903,7 @@ fn k2_verdict_context_with_hw(identity: blood.emit.BinaryIdentity, library: bloo
     // `ld_flags` is `[]` here because this context is request-wide; packages with native link
     // inputs carry their own per-package proof.
     let memo_access: blood.emit.HostCacheAccess = if opts.write_memo { .ReadWrite } else { .ReadOnly }
-    let elf_linker: Option<ObservedElfLinker> = if parsed_target.is_elf() {
+    let elf_linker: Option<ObservedElfLinker> = if parsed_target.is_elf() && !parsed_target.is_bare() {
         let .Some(ld) = observe_elf_linker(parsed_target, cc, memo_access) else { return .None }
         // `dev_x64_candidate` accepts every `X86_64Linux` target (including `musl`), while
         // `x64_lld_choice_with` hardcodes `LINUX_X64` (so a `musl` fallback `.At` can diverge from

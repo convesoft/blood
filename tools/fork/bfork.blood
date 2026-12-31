@@ -312,6 +312,20 @@ pub fn filter_changed_workspace_blood(lines: [str]) -> Vec<str> {
     out
 }
 
+/// Extracts changed `.blood` files under `pkg/` or `apps/` that sit outside `ratchet-diff`'s
+/// `--scope std --scope compiler` lint ratchet and still take direct `blood lint`.
+pub fn filter_changed_unratcheted_blood(lines: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for raw in lines {
+        let p: str = std.text.trim(raw)
+        if !p.ends_with(".blood") { continue }
+        if p.starts_with("pkg/") || p.starts_with("apps/") {
+            out.push(p)
+        }
+    }
+    out
+}
+
 priv fn exit_u8(st: std.sys.Exit) -> u8 {
     match st {
         .Code { code } => code,
@@ -765,15 +779,20 @@ priv fn cmd_check(root: str, cache_root: str, args: [str]) -> Result<u8, str> ne
     if changed.len() > 0u64 {
         std.sys.Stdio.eprintln("bfork: checking ${changed.len()} changed workspace .blood file(s)")
         let chk_args: Vec<str> = ["check"]
-        let lnt_args: Vec<str> = ["lint"]
         for f in changed {
             chk_args.push(f.clone())
-            lnt_args.push(f.clone())
         }
         let rc_wc: u8 = run_with_env_inherit(["BLOOD_CC=${cc}", "BLOOD_STD_STORE=0"], seed, chk_args.view_of(), root)?
         if rc_wc != 0u8 { return .Ok(rc_wc) }
-        let rc_wl: u8 = run_with_env_inherit(["BLOOD_CC=${cc}", "BLOOD_STD_STORE=0"], seed, lnt_args.view_of(), root)?
-        if rc_wl != 0u8 { return .Ok(rc_wl) }
+        // `std/` and `compiler/` carry pre-existing upstream warnings gated by `ratchet-diff` above;
+        // run direct `blood lint` only on changed `pkg/` and `apps/` files outside that ratchet scope.
+        let unratcheted: Vec<str> = filter_changed_unratcheted_blood(changed.view_of())
+        if unratcheted.len() > 0u64 {
+            let lnt_args: Vec<str> = ["lint"]
+            for f in unratcheted { lnt_args.push(f.clone()) }
+            let rc_wl: u8 = run_with_env_inherit(["BLOOD_CC=${cc}", "BLOOD_STD_STORE=0"], seed, lnt_args.view_of(), root)?
+            if rc_wl != 0u8 { return .Ok(rc_wl) }
+        }
     }
     .Ok(0u8)
 }

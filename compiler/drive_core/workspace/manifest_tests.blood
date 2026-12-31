@@ -528,6 +528,42 @@ test "FfiSpec decodes windows link inputs and pkg_native_link selects them only 
     }
 }
 
+test "Ffi.none decodes, joins common only on bare targets, and refuses @ rpaths" {
+    let src = "Package {\n  name: \"bare\"\n  ffi: .Some { value: Ffi {\n    symbols: [\"bare_*\"]\n    common: Link { libs: [\"cbase\"], c_flags: [\"-Wall\"] }\n    linux: Link { libs: [\"dl\"], c_flags: [\"-Dlinux\"] }\n    none: Link { c_sources: [\"bare.c\"], c_flags: [\"-O2\"] }\n  } }\n}\n"
+    let p = pkg_decode(src)?
+    let Option.Some(f) = p.ffi else { assert false; return }
+    assert f.none.c_sources == ["bare.c"]
+    assert f.none.c_flags == ["-O2"]
+    assert pkg_ffi_counts(f) == (1u64, 2u64)
+
+    for bad_rpath in ["-Wl,-rpath,@loader_path/../lib", "-Wl,-rpath,@rpath", "-Wl,-rpath,@executable_path/../Frameworks"] {
+        let refused = try {
+            let _ = pkg_decode("Package { name: \"bare\", ffi: Ffi { symbols: [], none: Link { ld_flags: [\"${bad_rpath}\"] } } }\n")?
+            false
+        } catch {
+            ManifestError.UnsafeLink { field, .. } => field == "ld_flags"
+            _ => ?
+        }
+        assert refused
+    }
+
+    provide { std.os.Libc } {
+        let d = mem_files()
+        disk_replace(mut d, "repo/package.blood", std.bytes.of_str(src))?
+        disk_replace(mut d, "repo/main.blood", std.bytes.of_str("namespace bare;\nfn main() { () }\n"))?
+        for bare_target in ["none-x64", "x86_64-unknown-none", "x86_64-unknown-none-elf"] {
+            let spec = pkg_native_link(mut d, "repo", "main.blood", bare_target)?
+            assert spec.libs == ["cbase"] && spec.frameworks.len() == 0
+            assert spec.c_sources == ["repo/bare.c"]
+            assert spec.c_flags == ["-Wall", "-O2"]
+        }
+        let lin = pkg_native_link(mut d, "repo", "main.blood", "linux-x64")?
+        assert lin.libs == ["cbase", "dl"] && lin.frameworks.len() == 0
+        assert lin.c_sources.len() == 0
+        assert lin.c_flags == ["-Wall", "-Dlinux"]
+    }
+}
+
 fn mt_find_compiler_plan(plans: Vec<ManifestPlan>) -> Option<ManifestPlan> {
     let found = for i in 0..plans.len() {
         let name = plans[i].name
@@ -694,7 +730,7 @@ test "pkg_link_ok accepts operand-free wasm ld_flags and keeps file-taking or pl
 
 test "pkg_link_ok accepts exact -Wl,/SUBSYSTEM:WINDOWS only in windows.ld_flags and rejects variants" {
     assert pkg_link_ok("windows", "ld_flags", WINDOWS_GUI_SUBSYSTEM_FLAG)
-    for sec in ["common", "macos", "linux"] {
+    for sec in ["common", "macos", "linux", "none"] {
         assert !pkg_link_ok(sec, "ld_flags", WINDOWS_GUI_SUBSYSTEM_FLAG)
         let refused = try {
             let _ = pkg_decode("Package { name: \"g\", ffi: Ffi { symbols: [], ${sec}: Link { ld_flags: [\"-Wl,/SUBSYSTEM:WINDOWS\"] } } }\n")?
@@ -770,7 +806,7 @@ test "pkg_link_ok accepts strict -Wl,/DELAYLOAD:<name>.dll only in windows.ld_fl
     }
 
     let sample = "-Wl,/DELAYLOAD:vulkan-1.dll"
-    for sec in ["common", "macos", "linux"] {
+    for sec in ["common", "macos", "linux", "none"] {
         assert !pkg_link_ok(sec, "ld_flags", sample)
         let refused = try {
             let _ = pkg_decode("Package { name: \"g\", ffi: Ffi { symbols: [], ${sec}: Link { ld_flags: [\"${sample}\"] } } }\n")?
@@ -1588,7 +1624,7 @@ test "pkg_discover_with_overlays admits unsaved files under package rules and en
 }
 
 test "pkg_link_ok rejects reserved linker option names and non-plain entries in libs and frameworks" {
-    let sections: Vec<str> = ["common", "macos", "linux", "windows"]
+    let sections: Vec<str> = ["common", "macos", "linux", "windows", "none"]
     let bad_libs: Vec<str> = [
         "", ".", "..", "-z", "@rsp", ":foo.so", "a=b", "a/b", "a\\b", "m,z",
         "to_library", "optional=to_library", "oad", "oad_hidden",
@@ -1612,7 +1648,7 @@ test "pkg_link_ok rejects reserved linker option names and non-plain entries in 
             assert pkg_link_ok(sec, "frameworks", ok_fw)
         }
     }
-    for sec in ["common", "macos", "linux", "windows"] {
+    for sec in ["common", "macos", "linux", "windows", "none"] {
         for bad in ["to_library", "optional=to_library", "oad", "azy_library", "d_classic", "ibrary-path=/x", ":foo.so", "TCG"] {
             let refused = try {
                 let _ = pkg_decode("Package { name: \"p\", ffi: Ffi { symbols: [], ${sec}: Link { libs: [\"${bad}\"] } } }\n")?
