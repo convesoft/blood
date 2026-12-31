@@ -6,15 +6,14 @@ This page defines the product goal, observable requirements, accepted scope boun
 
 - **Permanent contracts** live in the `REQ-FREESTANDING-*` items below. Every new requirement stays `Draft` until its compiler capability and automated verification exist.
 - **Accepted architectural boundaries** live in `ADR-4` through `ADR-6`. Each decision records only choices backed by existing upstream, compiler, or Bor/Krona evidence.
-- **Open implementation questions** stay out of normative items until the implementing increment resolves them. They include:
-  - Whether to generalize `compiler/llvm/runtime/freestanding.blood` from 32-bit to 64-bit (stripping Wasm32 `pthread_*` stubs, mandatory heap allocation, and TLS) or emit a separate minimal bare-metal runtime unit.
-  - Whether freestanding traps lower inline to `@llvm.trap()` (`ud2`), route through a minimal freestanding trap thunk, or support an optional kernel-supplied trap symbol, and how blame metadata behaves without host `dprintf`.
-  - Whether `x86_64-unknown-none` defaults to `-fPIC` or non-PIC relocation and code-model settings (`-mcmodel`), and how any override is exposed without adding untracked environment variables.
-  - How `unit_stack_probe_attrs` handles kernel stacks that lack OS guard pages.
-  - Whether freestanding memory intrinsics (`memcpy`, `memset`, `memmove`, `memcmp`) are emitted as scalar helpers, expanded inline for bounded sizes, or declared as an explicit external environment contract.
-  - What exact linkage and symbol visibility (`default` versus `hidden`) bare-target `@c_fn(..., signal_safe: true)` callback-only staticlib roots need for `ld -u <sym>` (scoped strictly to `x86_64-unknown-none` to preserve `REQ-FREESTANDING-HOSTED-PARITY`), and whether single-object emission (`--emit obj`) is needed alongside static archives.
-  - Whether explicit floating-point operations on `x86_64-unknown-none` fail closed by default or lower through soft-float, and how explicit SIMD opt-in works if a consumer asks for it.
-  - How a future increment might expose an optional kernel allocator or page source once the non-allocating v1 freestanding subset is proven.
+- **Resolved v1 implementation choices** (delivered across `blf-907xeq`, `blf-f6t6ky`, `blf-4v90gy`, `blf-67jj7a`, and `blf-z43cfs`):
+  - **Runtime unit:** dedicated 64-bit `compiler/llvm/runtime/bare.blood` emitter (zero libc/POSIX/pthread declarations, zero TLS, zero `@llvm.global_ctors`, zero heap allocator; leaves 32-bit `freestanding.blood` untouched).
+  - **Traps and blame:** named zero-dependency `@__blood_trap_*` thunks lowering to `call void @llvm.trap(); unreachable` (`ud2`) with `ptr null` site, omitting `@__blood_blame` calls and per-function `.fn_*` blame tables on bare targets while preserving all language safety checks and typed `fails { ... }`.
+  - **Relocation, code model, and stack probes:** `-fPIC` default on bare ELF (both Blood objects and `Ffi.none` C sources, matching Krona UEFI relocation) with `-fno-pic`/`-fno-pie`/`-mcmodel=small`/`-mcmodel=kernel` allowed in `Ffi.none.c_flags`; `"probe-stack"="inline-asm"` omitted while keeping compile-time `"warn-stack-size"`.
+  - **Memory intrinsics (`memcpy`, `memset`, `memmove`, `memcmp`):** standard `-ffreestanding` external-linker contract supplied by the consumer kernel (avoiding symbol collisions with kernel implementations such as Bor's `boot/efi.c`).
+  - **Callback entry points and single objects:** bare-only staticlib rooting of `@c_fn(..., signal_safe: true)` callbacks (retaining `hidden` / `STB_GLOBAL` linkage for `ld -r --gc-sections -u <sym>` and `ld -static --gc-sections --no-undefined`) and hook-free freestanding C11 `--emit-header`; `--emit staticlib` covers both partial and final links without adding `--emit obj`.
+  - **Floating-point and SIMD:** `x86_64-unknown-none` enforces `-mgeneral-regs-only` (`-x87,-mmx,-sse`) even after `BLOOD_CPU` overrides across Blood and C sources; explicit `f32`/`f64` lowers to GPR-only soft-float libcalls (`__adddf3`) with zero x87/SSE registers.
+  - **Heap allocator:** deferred until a concrete kernel workload requires one; non-allocating freestanding subset stays default and unprovided heap allocation fails closed.
 
 ## Cross-project alignment with `convesoft/bor`
 
@@ -74,7 +73,7 @@ Make convesoft/blood compile Blood packages targeting x86_64-unknown-none into f
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-FREESTANDING-TARGET |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-2](#01MB4J8AKRA4NTK8Z28MDEZN3M) |
 
@@ -89,7 +88,7 @@ The compiler accepts x86_64-unknown-none along with aliases none-x64 and x86_64-
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-FREESTANDING-NO-HOST-RT |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-2](#01MB4J8AKRA4NTK8Z28MDEZN3M) |
 
@@ -104,7 +103,7 @@ Freestanding x86_64-unknown-none objects and static libraries emit zero referenc
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-FREESTANDING-ISA-ABI |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-2](#01MB4J8AKRA4NTK8Z28MDEZN3M) |
 | Mitigates | [RISK-REDZONE-AUDIT-GAP](#01MB4J8ZDMQ6MX093PSDV7DQ02) |
@@ -120,7 +119,7 @@ By default without BLOOD_CPU overrides, every function emitted for x86_64-unknow
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-FREESTANDING-TRAPS |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-2](#01MB4J8AKRA4NTK8Z28MDEZN3M) |
 
@@ -135,7 +134,7 @@ Bounds checks, integer overflow checks, division-by-zero checks, requires and en
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-FREESTANDING-LINK-ABI |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-2](#01MB4J8AKRA4NTK8Z28MDEZN3M) |
 
@@ -150,7 +149,7 @@ Freestanding x86_64-unknown-none static libraries emit per-definition sections c
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-FREESTANDING-HOSTED-PARITY |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-2](#01MB4J8AKRA4NTK8Z28MDEZN3M) |
 

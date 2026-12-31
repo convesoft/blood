@@ -1,6 +1,6 @@
 ---
 title: Add dev verify freestanding reference check for x86-64 freestanding codegen
-status: todo
+status: done
 type: task
 priority: high
 parent: blf-ze54ar
@@ -10,6 +10,7 @@ blocked_by:
   - blf-67jj7a
   - blf-z43cfs
 created_at: 2026-12-30T21:39:09Z
+closed_at: 2026-12-31T12:44:20Z
 ---
 
 ## Motivation and intended outcome
@@ -66,3 +67,25 @@ Non-goals:
 
 - **Red-zone discipline:** Require explicit verification with negative controls. Bor's current instruction checker (`tools/insn_check.py`) does not detect red-zone accesses; its official 0.0.28 baseline recorded 270 leaf red-zone accesses with kernel interrupts disabled. `dev verify freestanding` must verify zero red-zone accesses directly with a failing negative control.
 - **Upstream compatibility:** Keep fork verification under `tools/fork/` per `ADR-6` without marking upstream `compiler/` files.
+
+## Implementation & verification summary
+
+Implemented the pure-Blood `dev verify freestanding` verification suite under `tools/fork/` and promoted all six `REQ-FREESTANDING-*` requirements in `docs/fork/freestanding.mara.md` to `Accepted`:
+
+- `tools/fork/verify_freestanding.blood` & `tools/fork/verify_freestanding_tests.blood`: pure-Blood verification harness and analyzers (`line_has_redzone_access`, `audit_disassembly`, `audit_undef_symbols`, `audit_archive_undef_symbols`, `audit_bare_ir`, `audit_bare_header`, `cmd_verify_freestanding`, `cmd_verify`) carrying `@mara verifies` markers for all 6 `REQ-FREESTANDING-*` requirements (`ADR-6` compliant: zero `@mara` markers in `compiler/` or `std/`).
+- `tools/fork/bfork.blood` & `dev.toml`: added `run_with_env_capture`, wired `bfork verify freestanding [--dev|--release]`, declared `[task.verify.variant.freestanding]` (`needs = ["build"]`), and added `ld`, `nm`, `objdump`, `readelf` to `[doctor]`.
+- Real compiler bugs caught and fixed by the new end-to-end suite:
+  - `compiler/llvm/llvm_unit_entry.blood` & `compiler/llvm/llvm_unit/decls.blood`: bare `--emit ir` entry shards (`0000-entry.ll`) now omit TLS arena setup, `@llvm.threadlocal.address.p0`, `@__blood_argc`/`@__blood_argv`, and `buf_flush`.
+  - `compiler/llvm/runtime/bare.blood`, `compiler/llvm/llvm_unit/decls.blood`, `compiler/llvm/llvm_unit.blood`: added `bare_rt_decl_allowed` and filtered hosted-only `RT_SIGS` declarations out of `push_tracked_rt_decl_rows` / `push_tracked_rt_decls` on bare targets, eliminating dead `GLOBAL HIDDEN UND` hosted export/arena symbols (`__blood_arena_cap`, `__blood_arena_restore`, `__blood_arena_foreign_exit`, `__blood_export_enter`, `__blood_export_leave`) from `--dev` (`-O0`) ELF `.symtab`s.
+  - `compiler/llvm/bare_rt_tests.blood`: added unit tests for `bare_rt_decl_allowed`, `push_tracked_rt_decls(..., bare: true)`, and bare `unit_entry_ir_tracked`.
+- `docs/fork/freestanding.mara.md`: accepted all 6 `REQ-FREESTANDING-*` requirements and updated resolved v1 choices; `docs/targets.md`: corrected `Ffi.none.c_flags` wording.
+
+### Verification commands & results
+- `dev test compiler/llvm/bare_rt_tests.blood` -> `7/7 passed`.
+- `dev checks` -> `zban check` clean, `mara project validate` 0 errors/0 warnings, Mara `enforcement-map` shows all 6 `REQ-FREESTANDING-*` `accepted`/`behavioral`, `tools/fork` 0 lint findings, `kaizen --strict` 23/23 clean, lint ratchet 0 new, `17/17` fork tests passed, `62/62` workspace reaching tests passed.
+- `dev verify freestanding` (`target/fork/blood` `0.0.28` + scoped Clang `23.1.8`) -> `ALL CHECKS PASSED`:
+  - Group 1: target identity, aliases, `@target(os = "none")`, `Ffi.none`, 19 IR shards, and refusals (`--emit exe/dylib/cdylib`, `--lto`, `--rt-prefix`).
+  - Group 2: Bor's 4 checked-transfer callbacks (`--dev` & `--release`, archive/linked zero-leakage audits, `ld -r`/`ld -static --gc-sections --no-undefined`, 49+9 equivalence).
+  - Group 3: callback-only `@c_fn(..., signal_safe: true)` staticlib, freestanding C11 header (`clang --target=x86_64-unknown-none -ffreestanding -std=c11 -Wall -Werror`), `--gc-sections`, hosted parity, and `--no-undefined` negative control.
+  - Group 4: ISA/ABI + red-zone (`bare rel=155 insns / dev=248 insns clean`, SysV64 7-arg + struct ptr + 32-byte sret round-trip; hosted Linux negative control caught `redzone=31, vector_fp=693`).
+  - Group 5: 6 `SIGILL` (`ud2`) traps (`bounds`, `overflow`, `divzero`, `requires`, `ensures`, `assert`), typed `fails { ... }`, standalone zero-libc static link, and bare `Vec<u64>` / `@budget(max_steps)` refusals.

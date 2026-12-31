@@ -38,6 +38,20 @@ pub fn bare_rt_ir(rt: RtInput, target: LlvmTarget) -> str fails { BodyGap } {
     out
 }
 
+/// Returns whether `sym` is a runtime declaration supplied by [[bare_rt_ir]].
+/// Used by unit/entry declaration filtering so hosted-only symbols (export-framing,
+/// arena, cell, argv/environ, and TLS globals) are never declared in bare LLVM IR
+/// (which at `-O0` / `--dev` would otherwise materialize `UND` entries in ELF `.symtab`).
+pub fn bare_rt_decl_allowed(sym: str) -> bool {
+    match sym {
+        "@__blood_buf_empty" | "@.blame_host" | "@.blame_caller" | "@.blame_callee"
+        | "@__blood_blame" | "@__blood_rt_trap" | "@__blood_fail_report"
+        | "@__blood_unwind_write" | "@__blood_crash_handler"
+        | "@__blood_rt_init" | "@__blood_rt_thread_init" => true
+        _ => sym.starts_with("@__blood_trap_") && sym != "@__blood_trap_code"
+    }
+}
+
 /// Returns the hosted-runtime reason when `op` requires hosted TLS, heap allocation, or
 /// unwind/interruption runtime state unavailable on bare-metal targets.
 pub fn bare_unsupported_op(op: BirOp) -> Option<str> {

@@ -282,9 +282,11 @@ pub fn base_unit_c_decls_for(target: LlvmTarget) -> Vec<EmitRow> {
         BASE_DECL_MALLOC_B64
     }
     out.push(EmitRow { kind: row_kind, key: "@malloc", text: malloc_decl })
-    out.push(EmitRow {
-        kind: row_kind, key: "@llvm.threadlocal.address.p0", text: BASE_DECL_TLS_ADDR,
-    })
+    if !target_is_bare(target) {
+        out.push(EmitRow {
+            kind: row_kind, key: "@llvm.threadlocal.address.p0", text: BASE_DECL_TLS_ADDR,
+        })
+    }
     out.push(EmitRow {
         kind: row_kind, key: "@_exit",
         text: if nonlazy { BASE_DECL_EXIT_NONLAZY } else { BASE_DECL_EXIT },
@@ -648,14 +650,17 @@ priv fn verify_tracked_rt_tls(rt_rows: Vec<UnitRtDecl>, meta: EmitMeta) fails { 
 }
 
 /// Whether a runtime declaration row for `sym` should be emitted under `meta.tls`.
-priv fn keep_tracked_rt_decl(sym: str, meta: EmitMeta) -> bool {
+/// On bare targets (`bare == true`), hosted-only runtime declarations not supplied by
+/// [[bare_rt_ir]] are dropped so `-O0` (`--dev`) objects never emit dead `UND` symtab entries.
+priv fn keep_tracked_rt_decl(sym: str, meta: EmitMeta, bare: bool = false) -> bool {
+    if bare && !bare_rt_decl_allowed(sym) { return false }
     !rt_tls_sym(sym) || meta.tls.contains(sym)
 }
 
-priv fn push_tracked_rt_decl_rows(mut rows: Vec<EmitRow>, rt_rows: Vec<UnitRtDecl>, meta: EmitMeta, ptr: PtrWidth) fails { BodyGap } {
+priv fn push_tracked_rt_decl_rows(mut rows: Vec<EmitRow>, rt_rows: Vec<UnitRtDecl>, meta: EmitMeta, ptr: PtrWidth, bare: bool = false) fails { BodyGap } {
     verify_tracked_rt_tls(rt_rows, meta)?
     for row in rt_rows {
-        if !keep_tracked_rt_decl(row.sym, meta) { continue }
+        if !keep_tracked_rt_decl(row.sym, meta, bare) { continue }
         let line = rt_decl_line_at(row, ptr)
         // The `RT_SIGS` row that built `row` already recorded whether it is a named type, a
         // runtime function, or an external global.
@@ -768,10 +773,10 @@ priv fn collect_unit_glue_types(m: BirModule, mut memo: AbiMemo, mut glue: Vec<u
 /// refuses a runtime thread-local (`RT_SIGS`) the body reads that `rows` leaves out, so no unit
 /// reaches the linker naming an undeclared one. A unit's own thread-locals (a callback's
 /// `@__blood_cbctx_*`, a thread cell) are defined with the unit, not here.
-pub fn push_tracked_rt_decls(mut out: str, rows: Vec<UnitRtDecl>, meta: EmitMeta, ptr: PtrWidth) fails { BodyGap } {
+pub fn push_tracked_rt_decls(mut out: str, rows: Vec<UnitRtDecl>, meta: EmitMeta, ptr: PtrWidth, bare: bool = false) fails { BodyGap } {
     verify_tracked_rt_tls(rows, meta)?
     for row in rows {
-        if !keep_tracked_rt_decl(row.sym, meta) { continue }
+        if !keep_tracked_rt_decl(row.sym, meta, bare) { continue }
         out.push("${rt_decl_line_at(row, ptr)}\n")
     }
 }
@@ -848,7 +853,7 @@ pub fn dev_type_glue(input: UnitInput, m: BirModule, mut tags_by_ty: Map<u32, st
     let defs = emit_layout_glue_group(m, mut memo, ids, tags, slices, adapters, target, mut seen)?
     if defs.len() == 0 { return [] }
     let rows: Vec<EmitRow> = []
-    push_tracked_rt_decl_rows(mut rows, input.rt_decls, tracked_meta(memo), memo.abi.ptr)?
+    push_tracked_rt_decl_rows(mut rows, input.rt_decls, tracked_meta(memo), memo.abi.ptr, target_is_bare(target))?
     let ids_spill = SpillU32Set {}
     for ty in cl.tys { if !spill_u32_has(ids, mut ids_spill, ty) { spill_u32_push(mut ids, mut ids_spill, ty) } }
     push_unit_typedef_rows(mut rows, m, mut memo, ids, [], [])?

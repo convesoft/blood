@@ -1006,6 +1006,8 @@ priv fn push_entry_prop_loop(mut out: str, dispatch_sym: UnitSym, prt: EntryProp
 priv fn entry_emit_main(spec: EntryIrSpec, target: LlvmTarget, buf_flush: Option<UnitSym>, test_done: EntryTestDone, mut traps: TrapSiteTable) -> str fails { BodyGap } {
     let win = target_is_windows(target)
     let wasm = target_is_wasm(target)
+    let bare = target_is_bare(target)
+    let eff_arena: EntryArena = if bare { EntryArena.Off } else { spec.arena }
     let out: str = "define i32 @main(i32 %argc, ptr %argv, ptr %envp) #0 {\nentry:\n"
     let frame_bytes: u64 = 0u64
     let frame_align: u64 = 16u64
@@ -1019,11 +1021,11 @@ priv fn entry_emit_main(spec: EntryIrSpec, target: LlvmTarget, buf_flush: Option
         out.push("  %win_em = call i32 @SetErrorMode(i32 3)\n  store i32 32768, ptr %win_sg, align 4\n  %win_sgr = call i32 @SetThreadStackGuarantee(ptr nonnull %win_sg)\n  %win_m0 = call i32 @_setmode(i32 0, i32 32768)\n  %win_m1 = call i32 @_setmode(i32 1, i32 32768)\n  %win_m2 = call i32 @_setmode(i32 2, i32 32768)\n")
     }
     let pal = ptr_bytes(target_ptr_width(target))
-    if !win && !target_uses_mmap_arena(target) && spec.arena is EntryArena.Used && spec.arena_pre_adopt {
+    if !win && !target_uses_mmap_arena(target) && eff_arena is EntryArena.Used && spec.arena_pre_adopt {
         fn_frame_charge(mut frame_bytes, mut frame_align, pal, pal, "program entry")?
         out.push("  %ab_slot = alloca ptr, align $pal\n")
     }
-    if !wasm && spec.process is EntryProcess.Used {
+    if !wasm && !bare && spec.process is EntryProcess.Used {
         out.push("  store i32 %argc, ptr @__blood_argc, align 4\n  store ptr %argv, ptr @__blood_argv, align $pal\n")
         if win { out.push("  store ptr %envp, ptr @__blood_environ, align $pal\n") }
     }
@@ -1148,7 +1150,7 @@ priv fn entry_emit_main(spec: EntryIrSpec, target: LlvmTarget, buf_flush: Option
         EntryIrKind.Program { entry_blame, .. } => entry_blame.raw.clone()
         EntryIrKind.TestBatch { dispatch_blame, .. } => dispatch_blame.raw.clone()
     }
-    if spec.arena is EntryArena.Used {
+    if eff_arena is EntryArena.Used {
         if spec.arena_pre_adopt { push_entry_arena_setup(mut out, mut traps, oom_blame, target) } else { push_entry_arena_lazy(mut out, pal) }
     }
     if spec.const_trap is Option.Some(ct) {
@@ -1177,18 +1179,18 @@ priv fn entry_emit_main(spec: EntryIrSpec, target: LlvmTarget, buf_flush: Option
             out.push("  %main_ret = call fastcc i8 ${dispatch_sym.raw}(${c_join(call_parts)})\n  store i8 %main_ret, ptr $res, align 1\n  br label %tb_done\n")
             if has_range {
                 out.push("rng_init:\n  store i8 0, ptr $res, align 1\n  %rd = load i64, ptr %cli_slot_0, align 8\n  %rs = load i64, ptr %rng_start, align 8\n  %rc = load i64, ptr %rng_count, align 8\n")
-                if spec.arena is EntryArena.Used { out.push("  %rwm_p = call ptr @llvm.threadlocal.address.p0(ptr @__blood_arena_wm)\n  %r_wm0 = load i64, ptr %rwm_p, align 8\n") }
+                if eff_arena is EntryArena.Used { out.push("  %rwm_p = call ptr @llvm.threadlocal.address.p0(ptr @__blood_arena_wm)\n  %r_wm0 = load i64, ptr %rwm_p, align 8\n") }
                 out.push("  br label %rng_hdr\nrng_hdr:\n  %ri = phi i64 [ 0, %rng_init ], [ %ri_next, %rng_latch ]\n  %r_more = icmp ult i64 %ri, %rc\n  br i1 %r_more, label %rng_body, label %tb_done\nrng_body:\n  %r_seed = add i64 %rs, %ri\n")
                 if test_done is .Emit { out.push("  store atomic i64 %ri, ptr @.test_done_case_idx release, align 8\n") }
                 let rng_parts: Vec<str> = ["i64 %rd", "i64 %r_seed"]
                 for _i in 2..nparams { rng_parts.push("i64 0") }
                 if has_prop { rng_parts.push("i64 0") }
                 out.push("  %r_ret = call fastcc i8 ${dispatch_sym.raw}(${c_join(rng_parts)})\n  store i8 %r_ret, ptr $res, align 1\n  %r_nz = icmp ne i8 %r_ret, 0\n  br i1 %r_nz, label %tb_done, label %rng_post\nrng_post:\n")
-                push_entry_arena_reset(mut out, EntryArenaResetSpec { pfx: "r", wm_reg: "%r_wm0", latch_lbl: "rng_latch" }, spec.arena, spec.arena_sym, pal)
+                push_entry_arena_reset(mut out, EntryArenaResetSpec { pfx: "r", wm_reg: "%r_wm0", latch_lbl: "rng_latch" }, eff_arena, spec.arena_sym, pal)
                 out.push("rng_latch:\n  %ri_next = add i64 %ri, 1\n  br label %rng_hdr\n")
             }
             out.push("b_init:\n  store i8 0, ptr $res, align 1\n  %b_argc64_r = sext i32 %argc to i64\n")
-            if spec.arena is EntryArena.Used { out.push("  %bwm_p = call ptr @llvm.threadlocal.address.p0(ptr @__blood_arena_wm)\n  %b_wm0 = load i64, ptr %bwm_p, align 8\n") }
+            if eff_arena is EntryArena.Used { out.push("  %bwm_p = call ptr @llvm.threadlocal.address.p0(ptr @__blood_arena_wm)\n  %b_wm0 = load i64, ptr %bwm_p, align 8\n") }
             out.push("  br label %b_hdr\nb_hdr:\n  %bi = phi i64 [ 2, %b_init ], [ %bi_next, %b_latch ]\n  %b_more = icmp ult i64 %bi, %b_argc64_r\n  br i1 %b_more, label %b_parse, label %tb_done\nb_parse:\n")
             push_entry_u64_parse_at(mut out, EntryU64ParseSpec { tag: "bd", argv_idx_ir: "%bi", dst_slot: "%cli_slot_0", next_lbl: "b_body" }, pal)
             out.push("b_body:\n  %bd = load i64, ptr %cli_slot_0, align 8\n")
@@ -1197,10 +1199,10 @@ priv fn entry_emit_main(spec: EntryIrSpec, target: LlvmTarget, buf_flush: Option
             for _i in 1..nparams { batch_parts.push("i64 0") }
             if has_prop { batch_parts.push("i64 0") }
             out.push("  %b_ret = call fastcc i8 ${dispatch_sym.raw}(${c_join(batch_parts)})\n  store i8 %b_ret, ptr $res, align 1\n  %b_nz = icmp ne i8 %b_ret, 0\n  br i1 %b_nz, label %tb_done, label %b_post\nb_post:\n")
-            push_entry_arena_reset(mut out, EntryArenaResetSpec { pfx: "b", wm_reg: "%b_wm0", latch_lbl: "b_latch" }, spec.arena, spec.arena_sym, pal)
+            push_entry_arena_reset(mut out, EntryArenaResetSpec { pfx: "b", wm_reg: "%b_wm0", latch_lbl: "b_latch" }, eff_arena, spec.arena_sym, pal)
             out.push("b_latch:\n  %bi_next = add i64 %bi, 1\n  br label %b_hdr\n")
             if spec.prop_rt is Option.Some(prt) {
-                push_entry_prop_loop(mut out, dispatch_sym, prt, res, spec.arena, spec.arena_sym, nparams, pal)
+                push_entry_prop_loop(mut out, dispatch_sym, prt, res, eff_arena, spec.arena_sym, nparams, pal)
             }
             out.push("tb_done:\n  %tb_r = load i8, ptr $res, align 1\n")
             out.push("  %tb_rc = zext i8 %tb_r to i32\n")
@@ -1208,7 +1210,7 @@ priv fn entry_emit_main(spec: EntryIrSpec, target: LlvmTarget, buf_flush: Option
         }
     }
     if wasm { push_wasm_entry_latch_decls(mut traps, spec.rt_mode) }
-    push_entry_main_tail(mut out, ec, spec.arena, spec.arena_sym, buf_flush, test_done, target)
+    push_entry_main_tail(mut out, ec, eff_arena, spec.arena_sym, buf_flush, test_done, target)
     if target is LlvmTarget.Wasm32Wasi {
         out.push("define i32 @__main_argc_argv(i32 %argc, ptr %argv) #0 {\nentry:\n  %r = call i32 @main(i32 %argc, ptr %argv, ptr null)\n  ret i32 %r\n}\n")
         trap_push_site(mut traps, external_global_row("@__blood_wasm_latch", "@__blood_wasm_latch = external ${rt_visibility(spec.rt_mode)}global i32, align 4"))
@@ -1248,19 +1250,21 @@ priv fn emit_entry_ir_direct(spec: EntryIrSpec) -> UnitEmission fails { BodyGap 
             text
         }
     }
-    let buf_flush = if target_is_wasm(target) { Option<UnitSym>.None } else { spec.buf_flush_sym }
+    let bare = target_is_bare(target)
+    let eff_arena: EntryArena = if bare { EntryArena.Off } else { spec.arena }
+    let buf_flush = if target_is_wasm(target) || bare { Option<UnitSym>.None } else { spec.buf_flush_sym }
     let test_done = entry_test_done(spec.kind, target)
     let main_ir = entry_emit_main(spec, target, buf_flush, test_done, mut traps)?
     let meta = match spec.kind {
         EntryIrKind.Program { ret: EntryProgramRet.Fallible { support }, .. } => support.meta.clone()
         _ => emit_meta()
     }
-    if spec.arena is EntryArena.Used {
+    if eff_arena is EntryArena.Used {
         add_rt_syms(mut meta.tls, ["@__blood_arena_base", "@__blood_arena_wm"])
     }
     let out = "source_filename = \"blood\"\n"
     push_target_header(mut out, target, spec.target)
-    push_tracked_rt_decls(mut out, spec.rt_decls, meta, target_ptr_width(target))?
+    push_tracked_rt_decls(mut out, spec.rt_decls, meta, target_ptr_width(target), bare)?
     if test_done is .Emit {
         if missing_test_skip_hook_decl(spec.rt_decls, spec.rt_mode, target) is .Some(line) {
             out.push("${line}\n")
@@ -1314,7 +1318,7 @@ priv fn emit_entry_ir_direct(spec: EntryIrSpec) -> UnitEmission fails { BodyGap 
         }
     }
     push_rows_text(mut out, decls)
-    let arena_sym = if spec.arena is EntryArena.Used { spec.arena_sym } else { Option<UnitSym>.None }
+    let arena_sym = if eff_arena is EntryArena.Used { spec.arena_sym } else { Option<UnitSym>.None }
     push_entry_callees(mut out, spec.kind, buf_flush, arena_sym, spec.prop_rt, spec.cold_syms)?
     if !strip_blame {
         if spec.const_trap is Option.Some(ct) { push_const_trap_cstr_hidden(mut out, ct) }

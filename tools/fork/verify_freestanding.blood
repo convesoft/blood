@@ -1,0 +1,1145 @@
+/// Pure-Blood `dev verify freestanding` reference verifier for `x86_64-unknown-none`.
+/// Compiles freestanding fixtures with the candidate fork compiler (`target/fork/blood`),
+/// inspects real ELF64 archives, linked binaries, disassembly, C11 headers, hosted equivalence,
+/// `SIGILL` trap execution, and failing negative controls.
+namespace blood_fork
+
+/// Summary of x86-64 kernel instruction and red-zone audit over `objdump -d --no-show-raw-insn`.
+@derive(std.Eq)
+pub struct DisasmAudit {
+    pub instructions: u64,
+    pub redzone: u64,
+    pub vector_fp_cpuid: u64,
+    pub tls_segment: u64,
+    pub syscall_bad_chk: u64,
+    pub first_violation: Option<str>,
+}
+
+pub fn DisasmAudit.is_clean(a: DisasmAudit) -> bool {
+    a.redzone == 0u64
+        && a.vector_fp_cpuid == 0u64
+        && a.tls_segment == 0u64
+        && a.syscall_bad_chk == 0u64
+}
+
+priv fn is_hex_digit(b: u8) -> bool {
+    is_ascii_digit(b) || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+priv fn is_token_sep(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == ',' || b == '(' || b == ')' || b == '+' || b == '-' || b == '*'
+}
+
+/// True when `line` accesses memory at a negative displacement below `%rsp` (SysV red-zone).
+pub fn line_has_redzone_access(line: str) -> bool {
+    let needle: str = "(%rsp)"
+    let pos: u64 = 0u64
+    while pos < line.len() {
+        let found: u64 = try {
+            std.text.find(line[pos..line.len()], needle)?
+        } catch {
+            NotFound {} => return false,
+        }
+        let abs_pos: u64 = pos + found
+        if abs_pos >= 2u64 {
+            let k: u64 = abs_pos
+            let saw_digit: bool = false
+            while k > 0u64 && is_hex_digit(line.byte(k - 1u64)) {
+                saw_digit = true
+                k -= 1u64
+            }
+            if saw_digit && k >= 2u64 && (line.byte(k - 1u64) == 'x' || line.byte(k - 1u64) == 'X') && line.byte(k - 2u64) == '0' {
+                k -= 2u64
+            }
+            if saw_digit && k > 0u64 && line.byte(k - 1u64) == '-' {
+                return true
+            }
+        }
+        pos = abs_pos + needle.len()
+    }
+    false
+}
+
+priv fn has_reg_prefix(text: str, prefix: str) -> bool {
+    let pos: u64 = 0u64
+    while pos < text.len() {
+        let found: u64 = try {
+            std.text.find(text[pos..text.len()], prefix)?
+        } catch {
+            NotFound {} => return false,
+        }
+        let abs_pos: u64 = pos + found
+        let after: u64 = abs_pos + prefix.len()
+        if after < text.len() && is_ascii_digit(text.byte(after)) {
+            return true
+        }
+        pos = after
+    }
+    false
+}
+
+priv fn has_st_reg(text: str) -> bool {
+    let pos: u64 = 0u64
+    while pos < text.len() {
+        let found: u64 = try {
+            std.text.find(text[pos..text.len()], "%st")?
+        } catch {
+            NotFound {} => return false,
+        }
+        let abs_pos: u64 = pos + found
+        let after: u64 = abs_pos + 3u64
+        if after == text.len() || text.byte(after) == '(' || is_token_sep(text.byte(after)) {
+            return true
+        }
+        pos = after
+    }
+    false
+}
+
+priv fn extract_mnemonic(insn_text: str) -> str {
+    let t: str = std.text.trim(insn_text)
+    let i: u64 = 0u64
+    while i < t.len() && t.byte(i) != ' ' && t.byte(i) != '\t' {
+        i += 1u64
+    }
+    t[0u64..i].clone()
+}
+
+priv fn mnemonic_is_forbidden_fp_state(m: str) -> bool {
+    if m.len() == 0u64 { return false }
+    if m.starts_with("f") { return true }
+    m == "vzeroupper" || m == "vzeroall" || m == "ldmxcsr" || m == "stmxcsr"
+        || m == "vldmxcsr" || m == "vstmxcsr" || m == "emms" || m == "wait"
+        || m == "xsave" || m == "xsave64" || m == "xsaveopt" || m == "xsavec" || m == "xsaves"
+        || m == "xrstor" || m == "xrstor64" || m == "xrstors"
+        || m == "xgetbv" || m == "xsetbv" || m == "cpuid"
+}
+
+priv fn mnemonic_is_forbidden_tls(m: str) -> bool {
+    m == "rdfsbase" || m == "wrfsbase" || m == "rdgsbase" || m == "wrgsbase"
+        || m == "swapgs" || m.starts_with("lfs") || m.starts_with("lgs")
+}
+
+priv fn mnemonic_is_forbidden_host_misc(m: str) -> bool {
+    m == "syscall" || m == "sysret" || m == "sysretq" || m == "(bad)"
+}
+
+/// Audits `objdump -d --no-show-raw-insn` output against kernel-safe x86-64 ISA and red-zone rules
+/// (Bor `REQ-KERNEL-INSNS` families plus negative `%rsp` red-zone accesses).
+/// @mara verifies REQ-FREESTANDING-ISA-ABI
+pub fn audit_disassembly(disasm: str) -> DisasmAudit {
+    let audit = DisasmAudit {
+        instructions: 0u64,
+        redzone: 0u64,
+        vector_fp_cpuid: 0u64,
+        tls_segment: 0u64,
+        syscall_bad_chk: 0u64,
+        first_violation: .None,
+    }
+    for raw_line in disasm.split("\n") {
+        let sep: u64 = try {
+            std.text.find(raw_line, ":\t")?
+        } catch {
+            NotFound {} => continue,
+        }
+        let insn: str = std.text.trim(raw_line[(sep + 2u64)..raw_line.len()])
+        if insn.len() == 0u64 { continue }
+        audit.instructions += 1u64
+        let mnem: str = extract_mnemonic(insn)
+        let bad: bool = false
+        if line_has_redzone_access(insn) {
+            audit.redzone += 1u64
+            bad = true
+        }
+        if has_reg_prefix(insn, "%xmm") || has_reg_prefix(insn, "%ymm") || has_reg_prefix(insn, "%zmm")
+            || has_reg_prefix(insn, "%mm") || has_reg_prefix(insn, "%k") || has_st_reg(insn)
+            || mnemonic_is_forbidden_fp_state(mnem)
+        {
+            audit.vector_fp_cpuid += 1u64
+            bad = true
+        }
+        if insn.contains("%fs:") || insn.contains("%gs:") || insn.contains("fs ") || insn.contains("gs ")
+            || mnemonic_is_forbidden_tls(mnem)
+        {
+            audit.tls_segment += 1u64
+            bad = true
+        }
+        if mnemonic_is_forbidden_host_misc(mnem) || insn.contains("__stack_chk_fail") || insn.contains("(bad)") {
+            audit.syscall_bad_chk += 1u64
+            bad = true
+        }
+        if bad && audit.first_violation is .None {
+            audit.first_violation = .Some(std.text.trim(raw_line))
+        }
+    }
+    audit
+}
+
+/// Parses `nm -u` output and returns sorted unique undefined symbols not listed in `allowed`.
+/// @mara verifies REQ-FREESTANDING-NO-HOST-RT
+/// @mara verifies REQ-FREESTANDING-TRAPS
+pub fn audit_undef_symbols(nm_out: str, allowed: [str]) -> Vec<str> {
+    let bad: Vec<str> = []
+    for raw in nm_out.split("\n") {
+        let line: str = std.text.trim(raw)
+        if line.len() == 0u64 || line.ends_with(":") { continue }
+        if !line.starts_with("U ") && !line.starts_with("w ") { continue }
+        let sym: str = std.text.trim(line[2u64..line.len()])
+        if sym.len() == 0u64 { continue }
+        let ok: bool = for a in allowed {
+            if a == sym { break true }
+        } else { false }
+        if !ok && !bad.contains(sym) {
+            bad.push(sym)
+        }
+    }
+    bad
+}
+
+/// Parses `nm -g --defined-only` output into defined symbol names and verifies every undefined
+/// symbol in `nm_u` is either in `external_allowed` or an intra-archive `__blood_*` symbol
+/// actually defined inside the same archive.
+/// @mara verifies REQ-FREESTANDING-NO-HOST-RT
+/// @mara verifies REQ-FREESTANDING-TRAPS
+pub fn audit_archive_undef_symbols(nm_u: str, nm_defined: str, external_allowed: [str]) -> Vec<str> {
+    let defined: Vec<str> = []
+    for raw in nm_defined.split("\n") {
+        let line: str = std.text.trim(raw)
+        if line.len() == 0u64 || line.ends_with(":") { continue }
+        let parts: Vec<str> = []
+        for tok in line.split(" ") {
+            let t: str = std.text.trim(tok)
+            if t.len() > 0u64 { parts.push(t) }
+        }
+        if parts.len() >= 3u64 {
+            let sym: str = parts[parts.len() - 1u64].clone()
+            if sym.starts_with("__blood_") && !defined.contains(sym) {
+                defined.push(sym)
+            }
+        }
+    }
+    let allowed: Vec<str> = []
+    for a in external_allowed { allowed.push(a.clone()) }
+    for d in defined { allowed.push(d.clone()) }
+    audit_undef_symbols(nm_u, allowed.view_of())
+}
+
+/// Checks LLVM IR emitted for `x86_64-unknown-none` for `noredzone`, general-regs-only features,
+/// and absence of stack probes, TLS, and host constructors.
+/// @mara verifies REQ-FREESTANDING-ISA-ABI
+/// @mara verifies REQ-FREESTANDING-NO-HOST-RT
+pub fn audit_bare_ir(ir: str) -> Vec<str> {
+    let errs: Vec<str> = []
+    if ir.contains("\ndefine ") || ir.starts_with("define ") {
+        if !ir.contains("noredzone") { errs.push("missing noredzone attribute") }
+        if !ir.contains("\"target-features\"=\"-x87,-mmx,-sse\"") { errs.push("missing general-regs-only target-features") }
+    }
+    for forbid in ["probe-stack", "thread_local", "@llvm.threadlocal.address.p0", "@llvm.global_ctors"] {
+        if ir.contains(forbid) {
+            errs.push("forbidden bare IR token: ${forbid}")
+        }
+    }
+    errs
+}
+
+/// Checks a generated C11 header for `x86_64-unknown-none` (freestanding includes, required
+/// prototypes, and zero hosted embedding-runtime hooks).
+/// @mara verifies REQ-FREESTANDING-LINK-ABI
+pub fn audit_bare_header(hdr: str, required_protos: [str]) -> Vec<str> {
+    let errs: Vec<str> = []
+    for inc in ["#include <stdbool.h>", "#include <stddef.h>", "#include <stdint.h>"] {
+        if !hdr.contains(inc) { errs.push("missing freestanding header include: ${inc}") }
+    }
+    for proto in required_protos {
+        if !hdr.contains(proto) { errs.push("missing expected prototype: ${proto}") }
+    }
+    for hook in [
+        "blood_thread_enter", "blood_thread_leave",
+        "blood_last_trap_code", "blood_last_trap_msg", "blood_cdylib_last_trap",
+    ] {
+        if hdr.contains(hook) { errs.push("unexpected hosted hook in bare header: ${hook}") }
+    }
+    errs
+}
+
+priv fn write_file_strict(path: str, content: str) -> Result<bool, str> needs { std.sys.Fs } {
+    try {
+        std.sys.write_text(path, content)?
+        .Ok(true)
+    } catch {
+        std.sys.IoError { kind, path: p } => .Err("cannot write ${p}: ${kind}"),
+    }
+}
+
+priv fn mkdir_strict(path: str) -> Result<bool, str> needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.make_dir_all(path)?
+        .Ok(true)
+    } catch {
+        std.sys.IoError { kind, path: p } => .Err("cannot create ${p}: ${kind}"),
+    }
+}
+
+priv fn read_file_strict(path: str) -> Result<str, str> needs { std.sys.Fs } {
+    try {
+        .Ok(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { kind, path: p } => .Err("cannot read ${p}: ${kind}"),
+        std.Malformed { .. } => .Err("${path} is not valid UTF-8"),
+    }
+}
+
+/// Shared environment paths for one `dev verify freestanding` run.
+priv struct VerifyCtx {
+    scratch: str,
+    blood_bin: str,
+    cc: str,
+    std_store: str,
+}
+
+priv fn run_blood_bare(ctx: VerifyCtx, args: [str], cwd: str) -> Result<std.sys.Output, str> needs { std.sys.Process } {
+    run_with_env_capture(
+        [
+            "-u", "BLOOD_CPU",
+            "-u", "BLOOD_LTO",
+            "-u", "BLOOD_NATIVE_TARGET",
+            "BLOOD_CC=${ctx.cc}",
+            "BLOOD_STD_STORE=${ctx.std_store}",
+        ],
+        ctx.blood_bin,
+        args,
+        cwd,
+    )
+}
+
+priv fn must_ok(label: str, out: std.sys.Output) -> Result<str, str> {
+    let rc: u8 = exit_u8(out.status)
+    if rc != 0u8 {
+        return .Err("${label} failed (exit ${rc}):\nstdout: ${std.text.trim(out.stdout)}\nstderr: ${std.text.trim(out.stderr)}")
+    }
+    .Ok(out.stdout.clone())
+}
+
+priv fn must_fail(label: str, out: std.sys.Output, needle: str) -> Result<bool, str> {
+    let rc: u8 = exit_u8(out.status)
+    if rc == 0u8 {
+        return .Err("${label}: expected non-zero exit, got 0")
+    }
+    if needle.len() > 0u64 && !out.stdout.contains(needle) && !out.stderr.contains(needle) {
+        return .Err("${label}: expected diagnostic containing '${needle}', got:\nstdout: ${std.text.trim(out.stdout)}\nstderr: ${std.text.trim(out.stderr)}")
+    }
+    .Ok(true)
+}
+
+priv fn audit_elf_disasm(label: str, path: str) -> Result<DisasmAudit, str> needs { std.sys.Process } {
+    let dis: str = must_ok("objdump ${label}", run_capture("objdump", ["-d", "--no-show-raw-insn", path.clone()], "")?)?
+    .Ok(audit_disassembly(dis))
+}
+
+priv fn require_clean_disasm(label: str, path: str) -> Result<DisasmAudit, str> needs { std.sys.Process } {
+    let a: DisasmAudit = audit_elf_disasm(label, path)?
+    if !a.is_clean() {
+        let detail: str = a.first_violation ?? "<unknown>"
+        return .Err("${label} disassembly violation (redzone=${a.redzone} vector_fp=${a.vector_fp_cpuid} tls=${a.tls_segment} misc=${a.syscall_bad_chk}): ${detail}")
+    }
+    .Ok(a)
+}
+
+priv const MINIMAL_LD: str = """
+ENTRY(_start)
+SECTIONS {
+    . = 0x400000;
+    .text : { *(.text .text.*) }
+    .rodata : { *(.rodata .rodata.*) }
+    .data : { *(.data .data.*) }
+    .bss : { *(.bss .bss.*) *(COMMON) }
+    /DISCARD/ : { *(.eh_frame*) *(.note*) *(.comment) }
+}
+"""
+
+/// Group 1: Target identity, aliases (`none-x64`, `x86_64-unknown-none-elf`), `@target(os = "none")`,
+/// `Ffi.none` freestanding C compilation, and unsupported hosted-link / flag refusals.
+/// @mara verifies REQ-FREESTANDING-TARGET
+priv fn verify_group_target_and_ffi_none(ctx: VerifyCtx) -> Result<bool, str> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let scratch: str = ctx.scratch
+    let pkg: str = "${scratch}/tgtpkg"
+    let _ = mkdir_strict("${pkg}/src")?
+    let _ = mkdir_strict("${pkg}/csrc")?
+    let _ = write_file_strict("${pkg}/package.blood", """
+Package {
+    name: "tgtpkg"
+    src: "src"
+    ffi: Ffi {
+        symbols: ["c_none_helper", "tgt_val", "tgt_none_only", "tgt_linux_only", "tgt_c_call"]
+        none: Link {
+            c_sources: ["csrc/none_helper.c"]
+            c_flags: ["-nostdlibinc", "-fno-builtin"]
+        }
+    }
+}
+""")?
+    let _ = write_file_strict("${pkg}/csrc/none_helper.c", """
+#if defined(__STDC_HOSTED__) && __STDC_HOSTED__ != 0
+#error "Expected __STDC_HOSTED__ == 0 on x86_64-unknown-none"
+#endif
+unsigned long c_none_helper(unsigned long x) {
+    unsigned long local[4] = { x, x + 1, x + 2, x + 3 };
+    return local[x & 3] ^ 0x55aaUL;
+}
+""")?
+    let _ = write_file_strict("${pkg}/src/lib.blood", """
+namespace tgtpkg;
+
+extern service Ext {
+    fn c_help(x: u64) -> u64 = "c_none_helper"
+}
+
+@target(os = "none")
+@export("tgt_none_only")
+pub fn tgt_none_only() -> u64 { 404u64 }
+
+@target(os = "linux")
+@export("tgt_linux_only")
+pub fn tgt_linux_only() -> u64 { 101u64 }
+
+@export("tgt_val")
+pub fn tgt_val() -> u64 { std.os.target_os().to_u64() }
+
+@export("tgt_c_call")
+pub fn tgt_c_call(x: u64) -> u64 { provide { Ext } { Ext.c_help(x) } }
+
+pub fn ir_probe() { let _ = std.os.target_os() }
+""")?
+    // Verify all three bare target spellings build staticlib cleanly without BLOOD_CPU.
+    for alias in ["x86_64-unknown-none", "none-x64", "x86_64-unknown-none-elf"] {
+        let out_a: str = "${scratch}/libtgt_${alias}.a"
+        let _ = must_ok("build ${alias}", run_blood_bare(ctx, [
+            "build", "--target", alias.clone(), "--emit", "staticlib", "--db", "${scratch}/db_tgt", "tgtpkg", "-o", out_a.clone(),
+        ], pkg)?)?
+        let _ = require_clean_disasm("tgtpkg(${alias})", out_a)?
+    }
+    let nm_tgt: str = must_ok("nm -g libtgt_none-x64.a", run_capture("nm", ["-g", "${scratch}/libtgt_none-x64.a"], "")?)?
+    if !nm_tgt.contains("tgt_none_only") || nm_tgt.contains("tgt_linux_only") {
+        return .Err("@target(os = \"none\") filtering mismatch in bare archive")
+    }
+    // Verify --emit ir and audit every function-defining shard.
+    let ir_dir: str = "${scratch}/tgt_ir"
+    let _ = must_ok("emit-ir bare", run_blood_bare(ctx, [
+        "build", "--target", "x86_64-unknown-none", "--emit", "ir", "--db", "${scratch}/db_tgt", "tgtpkg.ir_probe", "-o", ir_dir.clone(),
+    ], pkg)?)?
+    let ls_ir: str = must_ok("ls ir", run_capture("ls", [ir_dir.clone()], "")?)?
+    let checked_shards: u64 = 0u64
+    for entry in ls_ir.split("\n") {
+        let name: str = std.text.trim(entry)
+        if !name.ends_with(".ll") { continue }
+        let ir_text: str = read_file_strict("${ir_dir}/${name}")?
+        let ir_errs: Vec<str> = audit_bare_ir(ir_text)
+        if ir_errs.len() > 0u64 {
+            return .Err("bare IR shard ${name} failed audit: ${ir_errs[0u64]}")
+        }
+        checked_shards += 1u64
+    }
+    if checked_shards == 0u64 { return .Err("emit-ir produced zero .ll shards") }
+
+    // Negative controls: hosted link kinds, --lto, and --rt-prefix are refused on bare.
+    let _ = must_fail("bare --emit exe refused", run_blood_bare(ctx, [
+        "build", "--target", "x86_64-unknown-none", "--emit", "exe", "--db", "${scratch}/db_tgt", "tgtpkg.ir_probe", "-o", "${scratch}/bad_exe",
+    ], pkg)?, "staticlib")?
+    let _ = must_fail("bare --emit cdylib refused", run_blood_bare(ctx, [
+        "build", "--target", "none-x64", "--emit", "cdylib", "--db", "${scratch}/db_tgt", "tgtpkg", "-o", "${scratch}/bad.so",
+    ], pkg)?, "staticlib")?
+    let _ = must_fail("bare --lto refused", run_blood_bare(ctx, [
+        "build", "--target", "none-x64", "--emit", "staticlib", "--lto", "thin", "--db", "${scratch}/db_tgt", "tgtpkg", "-o", "${scratch}/bad_lto.a",
+    ], pkg)?, "--lto")?
+    let _ = must_fail("bare --rt-prefix refused", run_blood_bare(ctx, [
+        "build", "--target", "none-x64", "--emit", "staticlib", "--rt-prefix", "kern", "--db", "${scratch}/db_tgt", "tgtpkg", "-o", "${scratch}/bad_pfx.a",
+    ], pkg)?, "--rt-prefix")?
+
+    std.sys.Stdio.eprintln("verify freestanding: [PASS] target identity, aliases, @target(os = \"none\"), Ffi.none, IR (${checked_shards} shards), and refusals")
+    .Ok(true)
+}
+
+/// Group 2: Bor's 4 checked-transfer callbacks (`slice_trap`, `slice_local`, `loop_trap`, `loop_local`)
+/// across `--release` and `--dev`, archive vs linked symbol checks, disassembly audit, and
+/// 49 length-pair + 9 loop-transfer behavioral equivalence.
+/// @mara verifies REQ-FREESTANDING-TRAPS
+/// @mara verifies REQ-FREESTANDING-NO-HOST-RT
+priv fn verify_group_bor_checked_transfers(ctx: VerifyCtx) -> Result<bool, str> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let scratch: str = ctx.scratch
+    let cc: str = ctx.cc
+    let pkg: str = "${scratch}/transfer"
+    let _ = mkdir_strict(pkg)?
+    let _ = write_file_strict("${pkg}/package.blood", """
+Package {
+    name: "transfer"
+    version: "0.1.0"
+    entry: "transfer.main"
+    ffi: Ffi {
+        symbols: [
+            "fill", "sink", "feed", "root",
+            "slice_trap", "slice_local", "loop_trap", "loop_local"
+        ]
+    }
+}
+""")?
+    let _ = write_file_strict("${pkg}/main.blood", """
+namespace transfer
+
+priv extern service Host {
+    fn fill(mut bytes: [u8]) -> u64 = "fill"
+    fn sink(bytes: [u8]) = "sink"
+    fn feed(bytes: [u8]) -> u32 = "feed"
+}
+
+priv struct Buffer {
+    bytes: [u8; 64] = [0; 64]
+    len: u64 = 0
+}
+
+@inline(never)
+priv fn send_fields() -> u64 needs { Host } {
+    let a = Buffer {}
+    let b = Buffer {}
+    a.len = Host.fill(mut a.bytes)
+    b.len = Host.fill(mut b.bytes)
+    if a.len > a.bytes.len() || b.len > b.bytes.len() { return 1 }
+    Host.sink(a.bytes[0..a.len])
+    Host.sink(b.bytes[0..b.len])
+    0
+}
+
+@inline(never)
+priv fn send_local() -> u64 needs { Host } {
+    let a = Buffer {}
+    let b = Buffer {}
+    a.len = Host.fill(mut a.bytes)
+    b.len = Host.fill(mut b.bytes)
+    let size = b.len
+    if a.len > a.bytes.len() || size > b.bytes.len() { return 1 }
+    Host.sink(a.bytes[0..a.len])
+    Host.sink(b.bytes[0..size])
+    0
+}
+
+@inline(never)
+priv fn feed_all(input: [u8]) -> u64 needs { Host } {
+    let pos: u64 = 0
+    let more = true
+    while more && pos < input.len() {
+        let n = Host.feed(input[pos..input.len()]).to_u64()
+        if n == 0 || n > input.len() - pos { return 1 }
+        pos += n
+        more = Host.feed(input[0..0]) == 0
+    }
+    if pos == input.len() { 0 } else { 2 }
+}
+
+@inline(never)
+priv fn feed_local(input: [u8]) -> u64 needs { Host } {
+    let pos: u64 = 0
+    let more = true
+    while more && pos < input.len() {
+        let left = input.len() - pos
+        let n = Host.feed(input[pos..input.len()]).to_u64()
+        if n == 0 || n > left { return 1 }
+        pos += n
+        more = Host.feed(input[0..0]) == 0
+    }
+    if pos == input.len() { 0 } else { 2 }
+}
+
+@c_fn("slice_trap", signal_safe: true)
+pub fn slice_trap() -> u64 needs { Host } { send_fields() }
+
+@c_fn("slice_local", signal_safe: true)
+pub fn slice_local() -> u64 needs { Host } { send_local() }
+
+@c_fn("loop_trap", signal_safe: true)
+pub fn loop_trap(input: [u8]) -> u64 needs { Host } { feed_all(input) }
+
+@c_fn("loop_local", signal_safe: true)
+pub fn loop_local(input: [u8]) -> u64 needs { Host } { feed_local(input) }
+
+@export("root")
+pub fn root(input: [u8]) -> u64 needs { Host } {
+    slice_trap() + slice_local() + loop_trap(input) + loop_local(input)
+}
+
+pub fn main() {}
+""")?
+    let _ = write_file_strict("${scratch}/transfer_stubs.c", """
+#include <stddef.h>
+#include <stdint.h>
+size_t fill(uint8_t *b, size_t n) { (void)b; return n; }
+void sink(const uint8_t *b, size_t n) { (void)b; (void)n; }
+uint32_t feed(const uint8_t *b, size_t n) { (void)b; return (uint32_t)n; }
+void *memcpy(void *dst, const void *src, size_t n) {
+    uint8_t *d = (uint8_t *)dst;
+    const uint8_t *s = (const uint8_t *)src;
+    for (size_t i = 0; i < n; ++i) d[i] = s[i];
+    return dst;
+}
+void *memmove(void *dst, const void *src, size_t n) {
+    uint8_t *d = (uint8_t *)dst;
+    const uint8_t *s = (const uint8_t *)src;
+    if (d < s) { for (size_t i = 0; i < n; ++i) d[i] = s[i]; }
+    else { for (size_t i = n; i > 0; --i) d[i - 1] = s[i - 1]; }
+    return dst;
+}
+void *memset(void *dst, int c, size_t n) {
+    uint8_t *d = (uint8_t *)dst;
+    for (size_t i = 0; i < n; ++i) d[i] = (uint8_t)c;
+    return dst;
+}
+int memcmp(const void *a, const void *b, size_t n) {
+    const uint8_t *x = (const uint8_t *)a;
+    const uint8_t *y = (const uint8_t *)b;
+    for (size_t i = 0; i < n; ++i) { if (x[i] != y[i]) return (int)x[i] - (int)y[i]; }
+    return 0;
+}
+""")?
+    let _ = must_ok("compile transfer stubs", run_capture(cc, [
+        "--target=x86_64-unknown-none", "-ffreestanding", "-mno-red-zone", "-mgeneral-regs-only",
+        "-fno-stack-protector", "-O2", "-c", "${scratch}/transfer_stubs.c", "-o", "${scratch}/transfer_stubs.o",
+    ], "")?)?
+
+    let modes: Vec<(str, bool)> = [("release", false), ("dev", true)]
+    for (label, is_dev) in modes {
+        let ar_path: str = "${scratch}/libtransfer_${label}.a"
+        let bargs: Vec<str> = ["build"]
+        if is_dev { bargs.push("--dev") }
+        for a in ["--target", "x86_64-unknown-none", "--emit", "staticlib", "--db", "${scratch}/db_tr", "transfer", "-o", ar_path.clone()] {
+            bargs.push(a.clone())
+        }
+        let _ = must_ok("build transfer (${label})", run_blood_bare(ctx, bargs.view_of(), pkg)?)?
+        let _ = require_clean_disasm("transfer archive (${label})", ar_path)?
+
+        // Archive-level undefined symbols must contain only declared services and bare internal
+        // `__blood_*` symbols defined by `rt.o` within the same archive (proven to zero undefineds
+        // by `ld -r --gc-sections` below).
+        let nm_ar: str = must_ok("nm -u transfer (${label})", run_capture("nm", ["-u", ar_path.clone()], "")?)?
+        let nm_def: str = must_ok("nm --defined-only transfer (${label})", run_capture("nm", ["-g", "--defined-only", ar_path.clone()], "")?)?
+        let ar_bad: Vec<str> = audit_archive_undef_symbols(nm_ar, nm_def, [
+            "fill", "sink", "feed", "memcpy", "memset", "memmove", "memcmp",
+        ])
+        if ar_bad.len() > 0u64 {
+            return .Err("transfer archive (${label}) has unexpected undefined symbol: ${ar_bad[0u64]}")
+        }
+
+        // Link each of the 4 callbacks individually with ld --gc-sections --no-undefined -static.
+        for cb in ["slice_trap", "slice_local", "loop_trap", "loop_local"] {
+            let reloc_o: str = "${scratch}/${cb}_${label}.o"
+            let elf_out: str = "${scratch}/${cb}_${label}.elf"
+            let _ = must_ok("ld -r ${cb} (${label})", run_capture("ld", [
+                "-r", "--gc-sections", "-u", cb.clone(), "${scratch}/transfer_stubs.o", ar_path.clone(), "-o", reloc_o.clone(),
+            ], "")?)?
+            let nm_rel: str = must_ok("nm -u ${cb}", run_capture("nm", ["-u", reloc_o.clone()], "")?)?
+            let rel_bad: Vec<str> = audit_undef_symbols(nm_rel, [])
+            if rel_bad.len() > 0u64 {
+                return .Err("linked ${cb} (${label}) retains undefined symbol: ${rel_bad[0u64]}")
+            }
+            let _ = must_ok("ld -static ${cb} (${label})", run_capture("ld", [
+                "--gc-sections", "--no-undefined", "-static", "-e", cb.clone(),
+                "${scratch}/transfer_stubs.o", ar_path.clone(), "-o", elf_out.clone(),
+            ], "")?)?
+            let _ = require_clean_disasm("linked ${cb} (${label})", elf_out)?
+        }
+    }
+
+    // Hosted behavioral equivalence: Bor's 49 length pairs + 9 loop transfer cases.
+    let _ = write_file_strict("${scratch}/transfer_test.c", """
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+uint64_t slice_trap(void);
+uint64_t slice_local(void);
+uint64_t loop_trap(const uint8_t *, size_t);
+uint64_t loop_local(const uint8_t *, size_t);
+static size_t lengths[2];
+static unsigned fills, sends, calls;
+static bool mismatch;
+static unsigned step, stop_after, available;
+size_t fill(uint8_t *bytes, size_t capacity) {
+    if (fills >= 2 || capacity != 64) { mismatch = true; return 0; }
+    for (size_t i = 0; i < capacity; ++i) bytes[i] = (uint8_t)(i + fills);
+    return lengths[fills++];
+}
+void sink(const uint8_t *bytes, size_t length) {
+    if (sends >= 2 || length != lengths[sends] || length > 64) { mismatch = true; return; }
+    for (size_t i = 0; i < length; ++i) if (bytes[i] != i + sends) mismatch = true;
+    ++sends;
+}
+uint32_t feed(const uint8_t *bytes, size_t length) {
+    if (length == 0) return stop_after && calls >= stop_after;
+    if (length != available || bytes[0] != calls * step) mismatch = true;
+    ++calls;
+    if (step == UINT32_MAX) return (uint32_t)length + 1;
+    unsigned taken = step < length ? step : (uint32_t)length;
+    available -= taken;
+    return taken;
+}
+static int slices(uint64_t a, uint64_t b, uint64_t (*send)(void)) {
+    lengths[0] = a; lengths[1] = b; sends = fills = 0; mismatch = false;
+    bool ok = a <= 64 && b <= 64;
+    uint64_t result = send();
+    return result == !ok && fills == 2 && sends == (ok ? 2 : 0) && !mismatch;
+}
+int main(void) {
+    static const uint64_t sizes[] = {0, 1, 63, 64, 65, UINT64_C(1) << 32, UINT64_MAX};
+    static const struct { unsigned length, step, stop_after, result, calls; } cases[] = {
+        {0, 1, 0, 0, 0}, {1, 1, 0, 0, 1}, {100, 1, 0, 0, 100},
+        {100, 7, 0, 0, 15}, {100, 100, 0, 0, 1}, {100, 0, 0, 1, 1},
+        {100, UINT32_MAX, 0, 1, 1}, {100, 7, 3, 2, 3}, {100, 50, 2, 0, 2}
+    };
+    for (size_t i = 0; i < 7; ++i)
+        for (size_t j = 0; j < 7; ++j)
+            if (!slices(sizes[i], sizes[j], slice_trap) || !slices(sizes[i], sizes[j], slice_local)) return 1;
+    uint8_t bytes[100];
+    for (unsigned i = 0; i < 100; ++i) bytes[i] = (uint8_t)i;
+    for (size_t i = 0; i < 9; ++i) {
+        step = cases[i].step; stop_after = cases[i].stop_after;
+        for (int local = 0; local < 2; ++local) {
+            calls = 0; available = cases[i].length; mismatch = false;
+            uint64_t r = (local ? loop_local : loop_trap)(bytes, cases[i].length);
+            if (mismatch || calls != cases[i].calls || r != cases[i].result) return 2;
+        }
+    }
+    return 0;
+}
+""")?
+    let _ = must_ok("link transfer hosted test", run_capture(cc, [
+        "-O2", "${scratch}/transfer_test.c", "${scratch}/libtransfer_release.a", "-o", "${scratch}/run_transfer",
+    ], "")?)?
+    let _ = must_ok("run transfer 49+9 equivalence", run_capture("${scratch}/run_transfer", [], "")?)?
+
+    std.sys.Stdio.eprintln("verify freestanding: [PASS] Bor 4 checked-transfer callbacks (--dev/--release, ld --gc-sections --no-undefined, 49+9 equivalence)")
+    .Ok(true)
+}
+
+/// Group 3: Dedicated callback-only freestanding fixture (exclusively `@c_fn(..., signal_safe: true)`,
+/// zero `@export`, zero non-`signal_safe` `@c_fn`), `--emit-header` C11 check, `--gc-sections`
+/// archive vs linked check, hosted refusal parity, and missing-C-symbol negative control.
+/// @mara verifies REQ-FREESTANDING-LINK-ABI
+/// @mara verifies REQ-FREESTANDING-HOSTED-PARITY
+priv fn verify_group_callback_only_and_link_abi(ctx: VerifyCtx) -> Result<bool, str> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let scratch: str = ctx.scratch
+    let cc: str = ctx.cc
+    let pkg: str = "${scratch}/cbpkg"
+    let _ = mkdir_strict("${pkg}/src")?
+    let _ = write_file_strict("${pkg}/package.blood", """
+Package {
+    name: "cbpkg"
+    src: "src"
+    ffi: Ffi {
+        symbols: ["c_cb_sink", "cb_only_entry", "cb_unused"]
+    }
+}
+""")?
+    let _ = write_file_strict("${pkg}/src/lib.blood", """
+namespace cbpkg;
+
+extern service Sink {
+    fn put(v: u64) -> u64 = "c_cb_sink"
+}
+
+@c_fn("cb_only_entry", signal_safe: true)
+pub fn cb_only_entry(a: u64, b: u64) -> u64 needs { Sink } { Sink.put(a + b) }
+
+@c_fn("cb_unused", signal_safe: true)
+pub fn cb_unused(x: u64) -> u64 { x + 99u64 }
+""")?
+    let cb_a: str = "${scratch}/libcb.a"
+    let cb_h: str = "${scratch}/cb.h"
+    let _ = must_ok("build cb-only bare", run_blood_bare(ctx, [
+        "build", "--target", "x86_64-unknown-none", "--emit", "staticlib", "--emit-header", cb_h.clone(),
+        "--db", "${scratch}/db_cb", "cbpkg", "-o", cb_a.clone(),
+    ], pkg)?)?
+    let _ = require_clean_disasm("cb-only archive", cb_a)?
+
+    // Header must compile under freestanding C11 -Wall -Werror and omit hosted hooks.
+    let hdr_text: str = read_file_strict(cb_h)?
+    let hdr_errs: Vec<str> = audit_bare_header(hdr_text, ["uint64_t cb_only_entry(uint64_t a, uint64_t b);"])
+    if hdr_errs.len() > 0u64 {
+        return .Err("cb-only header audit failed: ${hdr_errs[0u64]}")
+    }
+    let _ = must_ok("clang freestanding C11 cb.h", run_capture(cc, [
+        "--target=x86_64-unknown-none", "-ffreestanding", "-std=c11", "-Wall", "-Werror", "-fsyntax-only", "-x", "c", cb_h.clone(),
+    ], "")?)?
+
+    // Archive symbol table has cb_unused; linked outputs GC it.
+    let nm_ar: str = must_ok("nm -g libcb.a", run_capture("nm", ["-g", cb_a.clone()], "")?)?
+    if !nm_ar.contains("cb_unused") { return .Err("expected cb_unused in archive symbol table") }
+
+    let _ = write_file_strict("${scratch}/cb_start.c", """
+#include "cb.h"
+uint64_t c_cb_sink(uint64_t v) { return v * 3ULL; }
+void _start(void) { volatile uint64_t r = cb_only_entry(10, 5); (void)r; for (;;) {} }
+""")?
+    let _ = must_ok("compile cb_start.c", run_capture(cc, [
+        "--target=x86_64-unknown-none", "-ffreestanding", "-mno-red-zone", "-mgeneral-regs-only",
+        "-fno-stack-protector", "-O2", "-I${scratch}", "-c", "${scratch}/cb_start.c", "-o", "${scratch}/cb_start.o",
+    ], "")?)?
+    let _ = must_ok("ld -r cb_only_entry", run_capture("ld", [
+        "-r", "--gc-sections", "-u", "cb_only_entry", cb_a.clone(), "-o", "${scratch}/cb_reloc.o",
+    ], "")?)?
+    let _ = must_ok("ld -static cb.elf", run_capture("ld", [
+        "-static", "--gc-sections", "--no-undefined", "-T", "${scratch}/minimal.ld",
+        "${scratch}/cb_start.o", cb_a.clone(), "-o", "${scratch}/cb.elf",
+    ], "")?)?
+    let syms_elf: str = must_ok("readelf -s cb.elf", run_capture("readelf", ["-s", "${scratch}/cb.elf"], "")?)?
+    if syms_elf.contains("cb_unused") { return .Err("--gc-sections failed to drop cb_unused") }
+    let _ = require_clean_disasm("cb.elf", "${scratch}/cb.elf")?
+
+    // Hosted parity check: Linux staticlib still refuses callback-only package.
+    let _ = must_fail("hosted Linux refuses cb-only", run_blood_bare(ctx, [
+        "build", "--target", "x86_64-unknown-linux-gnu", "--emit", "staticlib", "--db", "${scratch}/db_cb_host", "cbpkg", "-o", "${scratch}/libcb_host.a",
+    ], pkg)?, "no @export functions found")?
+
+    // Negative control: omitting c_cb_sink fails ld --no-undefined.
+    let _ = write_file_strict("${scratch}/cb_missing.c", """
+#include "cb.h"
+void _start(void) { volatile uint64_t r = cb_only_entry(1, 2); (void)r; for (;;) {} }
+""")?
+    let _ = must_ok("compile cb_missing.c", run_capture(cc, [
+        "--target=x86_64-unknown-none", "-ffreestanding", "-mno-red-zone", "-mgeneral-regs-only",
+        "-fno-stack-protector", "-O2", "-I${scratch}", "-c", "${scratch}/cb_missing.c", "-o", "${scratch}/cb_missing.o",
+    ], "")?)?
+    let _ = must_fail("missing extern service fails --no-undefined", run_capture("ld", [
+        "-static", "--gc-sections", "--no-undefined", "-T", "${scratch}/minimal.ld",
+        "${scratch}/cb_missing.o", cb_a.clone(), "-o", "${scratch}/cb_bad.elf",
+    ], "")?, "c_cb_sink")?
+
+    std.sys.Stdio.eprintln("verify freestanding: [PASS] callback-only staticlib, freestanding C11 header, --gc-sections, hosted parity, and --no-undefined negative control")
+    .Ok(true)
+}
+
+/// Group 4: Red-zone pressure, SIMD auto-vectorization pressure, SysV64 ABI round-trip + sret,
+/// and hosted Linux negative control proving `audit_disassembly` catches red-zone/SIMD regressions.
+/// @mara verifies REQ-FREESTANDING-ISA-ABI
+/// @mara verifies REQ-FREESTANDING-LINK-ABI
+priv fn verify_group_isa_abi_and_redzone_neg_ctrl(ctx: VerifyCtx) -> Result<bool, str> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let scratch: str = ctx.scratch
+    let cc: str = ctx.cc
+    let pkg: str = "${scratch}/isapkg"
+    let _ = mkdir_strict("${pkg}/src")?
+    let _ = write_file_strict("${pkg}/package.blood", """
+Package {
+    name: "isapkg"
+    src: "src"
+    ffi: Ffi {
+        symbols: ["c_mix", "leaf_redzone", "simd_pressure", "abi_roundtrip", "abi_sret"]
+    }
+}
+""")?
+    let _ = write_file_strict("${pkg}/src/lib.blood", """
+namespace isapkg;
+
+extern service Host {
+    fn mix(a: u64, b: u64) -> u64 = "c_mix"
+}
+
+@repr(C)
+@derive(Copy)
+pub struct Pair { pub lo: u64, pub hi: u64 }
+
+@repr(C)
+@derive(Copy)
+pub struct Quad { pub a: u64, pub b: u64, pub c: u64, pub d: u64 }
+
+@export("leaf_redzone")
+@overflow(wrap)
+pub fn leaf_redzone(i: u64, v: u64) -> u64 {
+    let local: [u64; 8] = [v, v + 1, v + 2, v + 3, v + 4, v + 5, v + 6, v + 7]
+    let idx = i & 7u64
+    local[idx] + local[(idx + 3u64) & 7u64]
+}
+
+@export("simd_pressure")
+@overflow(wrap)
+pub fn simd_pressure(seed: u64) -> u64 {
+    let q1 = Quad { a: seed, b: seed + 1, c: seed + 2, d: seed + 3 }
+    let q2 = Quad { a: seed + 4, b: seed + 5, c: seed + 6, d: seed + 7 }
+    let acc: u64 = 0u64
+    for i in 0u64..16u64 {
+        acc = acc + (q1.a + q1.b + q1.c + q1.d + q2.a + q2.b + q2.c + q2.d + i)
+    }
+    acc
+}
+
+@export("abi_roundtrip")
+@overflow(wrap)
+pub fn abi_roundtrip(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64, p: Pair) -> u64 {
+    let s = a + b + c + d + e + f + g + p.lo + p.hi
+    provide { Host } { Host.mix(s, g) }
+}
+
+@export("abi_sret")
+@overflow(wrap)
+pub fn abi_sret(seed: u64) -> Quad {
+    Quad { a: seed, b: seed + 1, c: seed + 2, d: seed + 3 }
+}
+""")?
+    let bare_rel: str = "${scratch}/libisa_rel.a"
+    let bare_dev: str = "${scratch}/libisa_dev.a"
+    let isa_h: str = "${scratch}/isa.h"
+    let _ = must_ok("build isapkg release", run_blood_bare(ctx, [
+        "build", "--target", "x86_64-unknown-none", "--emit", "staticlib", "--emit-header", isa_h.clone(),
+        "--db", "${scratch}/db_isa", "isapkg", "-o", bare_rel.clone(),
+    ], pkg)?)?
+    let _ = must_ok("build isapkg dev", run_blood_bare(ctx, [
+        "build", "--dev", "--target", "x86_64-unknown-none", "--emit", "staticlib",
+        "--db", "${scratch}/db_isa", "isapkg", "-o", bare_dev.clone(),
+    ], pkg)?)?
+    let rel_audit: DisasmAudit = require_clean_disasm("isapkg bare release", bare_rel)?
+    let dev_audit: DisasmAudit = require_clean_disasm("isapkg bare dev", bare_dev)?
+    let _ = must_ok("clang freestanding C11 isa.h", run_capture(cc, [
+        "--target=x86_64-unknown-none", "-ffreestanding", "-std=c11", "-Wall", "-Werror", "-fsyntax-only", "-x", "c", isa_h.clone(),
+    ], "")?)?
+
+    // Execute SysV64 ABI 7-arg + struct ptr + 32-byte sret round-trip.
+    let _ = write_file_strict("${scratch}/isa_run.c", """
+#include "isa.h"
+uint64_t c_mix(uint64_t a, uint64_t b) { return (a ^ b) + 7ULL; }
+int main(void) {
+    isapkg_Pair p = { 100, 200 };
+    uint64_t r = abi_roundtrip(1, 2, 3, 4, 5, 6, 7, &p);
+    if (r != (((1+2+3+4+5+6+7+100+200) ^ 7ULL) + 7ULL)) return 1;
+    isapkg_Quad q = abi_sret(40);
+    if (q.a != 40 || q.b != 41 || q.c != 42 || q.d != 43) return 2;
+    if (leaf_redzone(2, 10) != (12 + 15)) return 3;
+    return 0;
+}
+""")?
+    let _ = must_ok("link isa_run", run_capture(cc, [
+        "-O2", "-I${scratch}", "${scratch}/isa_run.c", bare_rel.clone(), "-o", "${scratch}/isa_run",
+    ], "")?)?
+    let _ = must_ok("run SysV64 ABI roundtrip", run_capture("${scratch}/isa_run", [], "")?)?
+
+    // Negative control: the exact same Blood source compiled for hosted x86_64-unknown-linux-gnu
+    // MUST trigger both our red-zone and SIMD/vector detectors.
+    let host_a: str = "${scratch}/libisa_linux.a"
+    let _ = must_ok("build isapkg linux control", run_blood_bare(ctx, [
+        "build", "--target", "x86_64-unknown-linux-gnu", "--emit", "staticlib",
+        "--db", "${scratch}/db_isa_host", "isapkg", "-o", host_a.clone(),
+    ], pkg)?)?
+    let host_audit: DisasmAudit = audit_elf_disasm("isapkg linux control", host_a)?
+    if host_audit.redzone == 0u64 || host_audit.vector_fp_cpuid == 0u64 {
+        return .Err("negative control failed: hosted Linux control did not trigger detectors (redzone=${host_audit.redzone}, vector_fp=${host_audit.vector_fp_cpuid})")
+    }
+
+    std.sys.Stdio.eprintln("verify freestanding: [PASS] ISA/ABI + red-zone (bare rel=${rel_audit.instructions} insns / dev=${dev_audit.instructions} insns clean; Linux neg-ctrl caught redzone=${host_audit.redzone}, vector_fp=${host_audit.vector_fp_cpuid})")
+    .Ok(true)
+}
+
+/// Group 5: Safety traps (`bounds`, `overflow`, `divzero`, `requires`, `ensures`, `assert`),
+/// typed `fails { ... }`, actual `SIGILL` (`ud2`) verification, and fail-closed hosted runtime negative controls.
+/// @mara verifies REQ-FREESTANDING-TRAPS
+/// @mara verifies REQ-FREESTANDING-NO-HOST-RT
+priv fn verify_group_traps_fails_and_host_refusals(ctx: VerifyCtx) -> Result<bool, str> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let scratch: str = ctx.scratch
+    let cc: str = ctx.cc
+    let pkg: str = "${scratch}/trappkg"
+    let _ = mkdir_strict("${pkg}/src")?
+    let _ = write_file_strict("${pkg}/package.blood", """
+Package {
+    name: "trappkg"
+    src: "src"
+    ffi: Ffi {
+        symbols: ["t_bounds", "t_overflow", "t_divzero", "t_req", "t_ens", "t_assert", "t_fails"]
+    }
+}
+""")?
+    let _ = write_file_strict("${pkg}/src/lib.blood", """
+namespace trappkg;
+
+pub enum MyErr { Bad { code: u64 } }
+
+fn inner_fail(x: u64) -> u64 fails { MyErr } {
+    if x == 0u64 { fail MyErr.Bad { code: 42u64 } }
+    x + 10u64
+}
+
+@export("t_bounds")
+pub fn t_bounds(i: u64) -> u64 {
+    let arr: [u64; 4] = [10, 20, 30, 40]
+    arr[i]
+}
+
+@export("t_overflow")
+pub fn t_overflow(a: u64, b: u64) -> u64 { a + b }
+
+@export("t_divzero")
+pub fn t_divzero(a: u64, b: u64) -> u64 { a / b }
+
+@inline(never)
+fn req_helper(x: u64) -> u64 requires x > 0u64 { x + 1u64 }
+
+@inline(never)
+fn ens_helper(x: u64) -> u64 ensures { r => r > 10u64 } { x }
+
+@export("t_req")
+pub fn t_req(x: u64) -> u64 { req_helper(x) }
+
+@export("t_ens")
+pub fn t_ens(x: u64) -> u64 { ens_helper(x) }
+
+@export("t_assert")
+pub fn t_assert(x: u64) -> u64 { assert x > 0u64; x }
+
+@export("t_fails")
+pub fn t_fails(x: u64) -> u64 {
+    try { inner_fail(x)? } catch { MyErr.Bad { code } => code }
+}
+""")?
+    let trap_a: str = "${scratch}/libtrap.a"
+    let _ = must_ok("build trappkg", run_blood_bare(ctx, [
+        "build", "--target", "x86_64-unknown-none", "--emit", "staticlib", "--db", "${scratch}/db_trap", "trappkg", "-o", trap_a.clone(),
+    ], pkg)?)?
+    let _ = require_clean_disasm("trappkg archive", trap_a)?
+
+    // Standalone static link of all 7 exports with zero libc.
+    let _ = write_file_strict("${scratch}/trap_start.c", """
+#include <stdint.h>
+extern uint64_t t_bounds(uint64_t);
+extern uint64_t t_overflow(uint64_t, uint64_t);
+extern uint64_t t_divzero(uint64_t, uint64_t);
+extern uint64_t t_req(uint64_t);
+extern uint64_t t_ens(uint64_t);
+extern uint64_t t_assert(uint64_t);
+extern uint64_t t_fails(uint64_t);
+void _start(void) {
+    volatile uint64_t r = t_bounds(1) + t_overflow(1, 2) + t_divzero(4, 2) + t_req(3) + t_ens(15) + t_assert(1) + t_fails(0);
+    (void)r; for (;;) {}
+}
+""")?
+    let _ = must_ok("compile trap_start.c", run_capture(cc, [
+        "--target=x86_64-unknown-none", "-ffreestanding", "-mno-red-zone", "-mgeneral-regs-only",
+        "-fno-stack-protector", "-O2", "-c", "${scratch}/trap_start.c", "-o", "${scratch}/trap_start.o",
+    ], "")?)?
+    let _ = must_ok("ld -static trap.elf", run_capture("ld", [
+        "-static", "--gc-sections", "--no-undefined", "-T", "${scratch}/minimal.ld",
+        "${scratch}/trap_start.o", trap_a.clone(), "-o", "${scratch}/trap.elf",
+    ], "")?)?
+
+    // Run C harness verifying valid values, typed fails, all 6 SIGILL traps, and a negative control
+    // proving a non-trapping function fails the SIGILL detector.
+    let _ = write_file_strict("${scratch}/trap_driver.c", """
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern uint64_t t_bounds(uint64_t);
+extern uint64_t t_overflow(uint64_t, uint64_t);
+extern uint64_t t_divzero(uint64_t, uint64_t);
+extern uint64_t t_req(uint64_t);
+extern uint64_t t_ens(uint64_t);
+extern uint64_t t_assert(uint64_t);
+extern uint64_t t_fails(uint64_t);
+static int check_sigill(void (*fn)(void)) {
+    pid_t pid = fork();
+    if (pid == 0) { fn(); _exit(0); }
+    int st = 0; waitpid(pid, &st, 0);
+    return WIFSIGNALED(st) && WTERMSIG(st) == 4;
+}
+static void c_oob(void) { (void)t_bounds(99); }
+static void c_ovf(void) { (void)t_overflow(UINT64_MAX, 1); }
+static void c_div(void) { (void)t_divzero(10, 0); }
+static void c_req(void) { (void)t_req(0); }
+static void c_ens(void) { (void)t_ens(5); }
+static void c_ast(void) { (void)t_assert(0); }
+static void c_notrap(void) { (void)t_bounds(1); }
+int main(void) {
+    if (t_bounds(2) != 30 || t_overflow(3, 4) != 7 || t_divzero(20, 4) != 5
+        || t_req(5) != 6 || t_ens(15) != 15 || t_assert(7) != 7
+        || t_fails(0) != 42 || t_fails(5) != 15) return 10;
+    if (!check_sigill(c_oob) || !check_sigill(c_ovf) || !check_sigill(c_div)
+        || !check_sigill(c_req) || !check_sigill(c_ens) || !check_sigill(c_ast)) return 20;
+    if (check_sigill(c_notrap)) return 30;
+    return 0;
+}
+""")?
+    let _ = must_ok("link trap_driver", run_capture(cc, [
+        "-O2", "${scratch}/trap_driver.c", trap_a.clone(), "-o", "${scratch}/trap_driver",
+    ], "")?)?
+    let _ = must_ok("run 6 SIGILL traps + typed fails", run_capture("${scratch}/trap_driver", [], "")?)?
+
+    // Fail-closed negative controls: heap Vec<u64> and @budget(max_steps: 10) must be rejected on bare.
+    let heap_pkg: str = "${scratch}/heappkg"
+    let _ = mkdir_strict("${heap_pkg}/src")?
+    let _ = write_file_strict("${heap_pkg}/package.blood", "Package {\n    name: \"heappkg\"\n    src: \"src\"\n    ffi: Ffi { symbols: [\"use_heap\"] }\n}\n")?
+    let _ = write_file_strict("${heap_pkg}/src/lib.blood", "namespace heappkg;\n@export(\"use_heap\") pub fn use_heap(x: u64) -> u64 { let v: Vec<u64> = [x]; v[0] }\n")?
+    let _ = must_fail("bare Vec<u64> fails closed", run_blood_bare(ctx, [
+        "build", "--target", "x86_64-unknown-none", "--emit", "staticlib", "--db", "${scratch}/db_heap", "heappkg", "-o", "${scratch}/libheap.a",
+    ], heap_pkg)?, "")?
+
+    let bud_pkg: str = "${scratch}/budpkg"
+    let _ = mkdir_strict("${bud_pkg}/src")?
+    let _ = write_file_strict("${bud_pkg}/package.blood", "Package {\n    name: \"budpkg\"\n    src: \"src\"\n    ffi: Ffi { symbols: [\"use_budget\"] }\n}\n")?
+    let _ = write_file_strict("${bud_pkg}/src/lib.blood", "namespace budpkg;\n@budget(max_steps: 10)\n@export(\"use_budget\") pub fn use_budget(x: u64) -> u64 { x + 1 }\n")?
+    let _ = must_fail("bare @budget(max_steps) fails closed", run_blood_bare(ctx, [
+        "build", "--target", "x86_64-unknown-none", "--emit", "staticlib", "--db", "${scratch}/db_bud", "budpkg", "-o", "${scratch}/libbud.a",
+    ], bud_pkg)?, "no hosted TLS runtime")?
+
+    std.sys.Stdio.eprintln("verify freestanding: [PASS] 6 SIGILL traps, typed fails, standalone link, and bare heap/TLS negative controls")
+    .Ok(true)
+}
+
+/// Runs the complete `dev verify freestanding` reference suite against the built fork compiler.
+/// @mara verifies REQ-FREESTANDING-TARGET
+/// @mara verifies REQ-FREESTANDING-NO-HOST-RT
+/// @mara verifies REQ-FREESTANDING-ISA-ABI
+/// @mara verifies REQ-FREESTANDING-TRAPS
+/// @mara verifies REQ-FREESTANDING-LINK-ABI
+/// @mara verifies REQ-FREESTANDING-HOSTED-PARITY
+priv fn cmd_verify_freestanding(root: str, cache_root: str, args: [str]) -> Result<u8, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let release: bool = false
+    for a in args {
+        if a == "--release" { release = true }
+        else if a == "--dev" { release = false }
+        else { return .Err("unknown verify freestanding flag: '${a}' (expected --dev or --release)") }
+    }
+    let cc: str = resolve_safe_clang(cache_root)?
+    let blood_bin: str = if release { "${root}/target/fork/blood-release" } else { "${root}/target/fork/blood" }
+    if !file_exists(blood_bin) {
+        return .Err("${blood_bin} not found; run `dev build` first")
+    }
+    let ver: str = must_ok("blood --version", run_capture(blood_bin, ["--version"], root)?)?
+    std.sys.Stdio.eprintln("verify freestanding: compiler=${blood_bin} (${std.text.trim(ver)}) cc=${cc}")
+
+    let scratch: str = make_scratch_dir()?
+    defer rm_rf(scratch)
+
+    let _ = write_file_strict("${scratch}/minimal.ld", MINIMAL_LD)?
+    let std_store: str = "${scratch}/std-store"
+    std.sys.Stdio.eprintln("verify freestanding: sealing fork std-store")
+    let _ = must_ok("build --std-store", run_with_env_capture(
+        ["BLOOD_CC=${cc}", "BLOOD_STD_STORE=0"],
+        blood_bin,
+        ["build", "--std-store", std_store.clone()],
+        root,
+    )?)?
+
+    let ctx = VerifyCtx { scratch: scratch.clone(), blood_bin, cc, std_store }
+    let _ = verify_group_target_and_ffi_none(ctx)?
+    let _ = verify_group_bor_checked_transfers(ctx)?
+    let _ = verify_group_callback_only_and_link_abi(ctx)?
+    let _ = verify_group_isa_abi_and_redzone_neg_ctrl(ctx)?
+    let _ = verify_group_traps_fails_and_host_refusals(ctx)?
+
+    std.sys.Stdio.eprintln("verify freestanding: ALL CHECKS PASSED")
+    .Ok(0u8)
+}
+
+priv fn cmd_verify(root: str, cache_root: str, args: [str]) -> Result<u8, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    if args.len() == 0u64 {
+        return .Err("missing verify suite; expected `bfork verify freestanding [--dev|--release]`")
+    }
+    let suite: str = args[0u64].clone()
+    let rest: Vec<str> = []
+    for i in 1u64..args.len() { rest.push(args[i].clone()) }
+    if suite == "freestanding" {
+        return cmd_verify_freestanding(root, cache_root, rest.view_of())
+    }
+    .Err("unknown verify suite '${suite}' (expected freestanding)")
+}

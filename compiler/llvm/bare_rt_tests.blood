@@ -284,3 +284,69 @@ test "bare x86-64 preserves safety traps without .site/.fn blame bloat while Lin
         }
     }
 }
+
+test "bare_rt_decl_allowed and push_tracked_rt_decls strip hosted-only declarations on bare" {
+    assert bare_rt_decl_allowed("@__blood_trap_integer_overflow")
+    assert bare_rt_decl_allowed("@__blood_trap_bounds")
+    assert bare_rt_decl_allowed("@__blood_buf_empty")
+    assert bare_rt_decl_allowed("@__blood_rt_trap")
+    assert bare_rt_decl_allowed("@__blood_blame")
+    assert !bare_rt_decl_allowed("@__blood_arena_cap")
+    assert !bare_rt_decl_allowed("@__blood_arena_restore")
+    assert !bare_rt_decl_allowed("@__blood_arena_foreign_exit")
+    assert !bare_rt_decl_allowed("@__blood_export_enter")
+    assert !bare_rt_decl_allowed("@__blood_export_leave")
+    assert !bare_rt_decl_allowed("@__blood_trap_code")
+    assert !bare_rt_decl_allowed("@__blood_argc")
+    assert !bare_rt_decl_allowed("@__blood_argv")
+
+    let decls = select_unit_rt_decls(runtime_decls(RtMode.Library), [
+        "@__blood_trap_integer_overflow",
+        "@__blood_buf_empty",
+        "@__blood_arena_cap",
+        "@__blood_arena_restore",
+        "@__blood_arena_foreign_exit",
+        "@__blood_export_enter",
+        "@__blood_export_leave",
+    ])?
+    let bare_out = ""
+    push_tracked_rt_decls(mut bare_out, decls, emit_meta(), PtrWidth.B64, true)?
+    assert bare_out.contains("@__blood_trap_integer_overflow")
+    assert bare_out.contains("@__blood_buf_empty")
+    assert !bare_out.contains("@__blood_arena_cap")
+    assert !bare_out.contains("@__blood_arena_restore")
+    assert !bare_out.contains("@__blood_arena_foreign_exit")
+    assert !bare_out.contains("@__blood_export_enter")
+    assert !bare_out.contains("@__blood_export_leave")
+
+    let hosted_out = ""
+    push_tracked_rt_decls(mut hosted_out, decls, emit_meta(), PtrWidth.B64, false)?
+    assert hosted_out.contains("@__blood_arena_cap")
+    assert hosted_out.contains("@__blood_export_enter")
+}
+
+test "unit_entry_ir_tracked on bare x86_64-unknown-none omits TLS arena and hosted argv setup" {
+    let spec = EntryIrSpec {
+        target: "x86_64-unknown-none",
+        rt_decls: runtime_decls(RtMode.Program),
+        arena: EntryArena.Used,
+        process: EntryProcess.Used,
+        buf_flush_sym: Option.None,
+        const_trap: Option.None,
+        blames: [],
+        kind: EntryIrKind.Program {
+            entry_sym: UnitSym { raw: "@blood$$app_main$$0" },
+            entry_blame: UnitSym { raw: "@.fn_0" },
+            ret: EntryProgramRet.Unit,
+            caller_site: EntryCallerSite.Off,
+        },
+        rt_mode: RtMode.Program,
+    }
+    let ir = unit_entry_ir_tracked(spec)?.ir
+    assert !ir.contains("@llvm.threadlocal.address.p0")
+    assert !ir.contains("@__blood_arena_base")
+    assert !ir.contains("@__blood_arena_wm")
+    assert !ir.contains("@__blood_arena_cap")
+    assert !ir.contains("@__blood_argc")
+    assert !ir.contains("@__blood_argv")
+}

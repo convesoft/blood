@@ -370,6 +370,14 @@ priv fn run_with_env_inherit(env_pairs: [str], program: str, args: [str], cwd: s
     run_inherit("env", full.view_of(), cwd)
 }
 
+priv fn run_with_env_capture(env_pairs: [str], program: str, args: [str], cwd: str) -> Result<std.sys.Output, str> needs { std.sys.Process } {
+    let full: Vec<str> = []
+    for kv in env_pairs { full.push(kv.clone()) }
+    full.push(program.clone())
+    for a in args { full.push(a.clone()) }
+    run_capture("env", full.view_of(), cwd)
+}
+
 priv fn host_platform() -> Result<str, str> needs { std.sys.Process } {
     let u: std.sys.Output = run_capture("uname", ["-sm"], "")?
     if exit_u8(u.status) != 0u8 { return .Err("uname -sm failed") }
@@ -798,7 +806,7 @@ priv fn cmd_check(root: str, cache_root: str, args: [str]) -> Result<u8, str> ne
 }
 
 priv fn usage() -> str {
-    "usage: bfork <setup | build [--dev|--release] | test [ARGS...] | check [--base REF]>"
+    "usage: bfork <setup | build [--dev|--release] | test [ARGS...] | check [--base REF] | verify freestanding [--dev|--release]>"
 }
 
 pub fn main() -> u8 {
@@ -824,6 +832,8 @@ pub fn main() -> u8 {
                         cmd_test(root, cache_root, rest.view_of())
                     } else if cmd == "check" {
                         cmd_check(root, cache_root, rest.view_of())
+                    } else if cmd == "verify" {
+                        cmd_verify(root, cache_root, rest.view_of())
                     } else {
                         .Err("unknown subcommand '${cmd}'; ${usage()}")
                     }
