@@ -133,12 +133,15 @@ rt.o:
 0000000000000000 T __blood_trap_bounds_check
 0000000000000000 T __blood_trap_heap_budget_exceeded
 0000000000000000 B __blood_buf_empty
+unit.o:
+0000000000000000 T blood$$krona_helper$$0123
 """
     let nm_u: str = """
 user.o:
                  U fill
                  U __blood_trap_bounds_check
                  U __blood_trap_heap_budget_exceeded
+                 U blood$$krona_helper$$0123
                  U __blood_arena_cap
                  U malloc
 """

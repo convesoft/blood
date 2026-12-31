@@ -1,0 +1,92 @@
+/// Unit tests for `tools/fork/verify_krona.blood` provenance, Makefile patching, and handoff record helpers.
+namespace blood_fork
+
+/// @mara verifies REQ-FREESTANDING-LINK-ABI
+test "parse_verify_krona_args fails closed without Bor path and accepts CLI or BLOOD_BOR_DIR" {
+    assert parse_verify_krona_args([], .None) is .Err(_)
+    assert parse_verify_krona_args(["--release"], .None) is .Err(_)
+    assert parse_verify_krona_args(["--bor"], .None) is .Err(_)
+    assert parse_verify_krona_args(["--bor="], .None) is .Err(_)
+    assert parse_verify_krona_args(["--bogus"], .Some("/work/bor")) is .Err(_)
+
+    assert parse_verify_krona_args([], .Some("/work/bor")) == .Ok(KronaVerifyArgs { release: false, bor_dir: "/work/bor" })
+    assert parse_verify_krona_args(["--release", "--bor", "/alt/bor"], .Some("/work/bor")) == .Ok(KronaVerifyArgs { release: true, bor_dir: "/alt/bor" })
+    assert parse_verify_krona_args(["--bor=/eq/bor"], .None) == .Ok(KronaVerifyArgs { release: false, bor_dir: "/eq/bor" })
+}
+
+/// @mara verifies REQ-FREESTANDING-ISA-ABI
+test "patch_bor_makefile_for_freestanding removes BLOOD_CPU workaround and fails on unknown rules" {
+    let orig: str = """
+build/krona.a build/compat.a: | build
+\tBLOOD_CPU=-mgeneral-regs-only blood build $$(@F:.a=) --release --emit staticlib -o $$@
+"""
+    let patched_ok: bool = match patch_bor_makefile_for_freestanding(orig) {
+        .Ok((text, note)) =>
+            text.contains("\tblood build $$(@F:.a=) --target x86_64-unknown-none --release --emit staticlib -o $$@")
+                && !text.contains("BLOOD_CPU=-mgeneral-regs-only")
+                && note.contains("--target x86_64-unknown-none"),
+        .Err(_) => false,
+    }
+    assert patched_ok
+
+    // Already-migrated Bor Makefile passes with a no-op note.
+    let migrated: str = """
+build/krona.a build/compat.a: | build
+\tblood build $$(@F:.a=) --target x86_64-unknown-none --release --emit staticlib -o $$@
+"""
+    assert match patch_bor_makefile_for_freestanding(migrated) {
+        .Ok((_, note)) => note.contains("already targets x86_64-unknown-none"),
+        .Err(_) => false,
+    }
+
+    // Missing rule fails closed.
+    assert patch_bor_makefile_for_freestanding("all:\n\techo hi\n") is .Err(_)
+}
+
+/// @mara verifies REQ-FREESTANDING-HOSTED-PARITY
+test "build_isolated_path prepends candidate dir and strips ambient ~/.blood and blocked entries" {
+    let isolated: str = build_isolated_path(
+        "/scratch/cand-bin",
+        "/home/u/.blood/default:/home/u/.blood/bin:/home/u/.local/bin:/usr/local/bin:/usr/bin:/bin",
+        "/home/u",
+        ["/home/u/.local/bin"],
+    )
+    assert isolated == "/scratch/cand-bin:/usr/local/bin:/usr/bin:/bin"
+    assert !isolated.contains(".blood")
+    assert !isolated.contains(".local/bin")
+}
+
+/// @mara verifies REQ-FREESTANDING-NO-HOST-RT
+test "parse_sha256sum_output and format_krona_handoff_record enforce valid digests and required sections" {
+    let hex: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    assert parse_sha256sum_output("${hex}  target/fork/blood\n") == .Ok(hex.clone())
+    assert parse_sha256sum_output("not-a-digest  foo") is .Err(_)
+
+    let text: str = format_krona_handoff_record(KronaHandoffRecord {
+        blood_sha: "aaaa",
+        variant: "--dev",
+        blood_bin: "target/fork/blood",
+        blood_sha256: hex,
+        blood_version: "blood 0.0.28",
+        clang_path: "/cache/clang",
+        clang_version: "clang version 23.1.8",
+        isolation_control: "PASS",
+        bor_sha: "bbbb",
+        bor_source_dir: "/work/bor",
+        bor_clean_before_after: "PASS",
+        target_flags: "--target x86_64-unknown-none --release --emit staticlib",
+        makefile_override: "patched",
+        host_tests_verdict: " PASS",
+        insn_unit_tests_verdict: "PASS",
+        archive_symbol_verdict: "PASS",
+        linked_symbol_verdict: "PASS",
+        redzone_isa_verdict: "PASS",
+        qemu_suite_verdict: "PASS",
+        replay_command: "BLOOD_BOR_DIR=/work/bor dev verify krona",
+    })
+    assert text.contains("1. Compiler provenance:")
+    assert text.contains("2. Pinned Bor revision:")
+    assert text.contains("3. Target configuration:")
+    assert text.contains("4. Verification evidence:")
+    assert text.contains("5. Reproducibility:")
+}

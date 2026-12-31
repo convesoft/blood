@@ -1,11 +1,12 @@
 ---
 title: Add dev verify krona downstream kernel verification check
-status: todo
+status: done
 type: task
 parent: blf-ze54ar
 blocked_by:
   - blf-3ra6pj
 created_at: 2026-12-30T21:39:09Z
+closed_at: 2026-12-31T13:16:26Z
 ---
 
 ## Motivation and intended outcome
@@ -65,3 +66,33 @@ Non-goals:
 
 - **Compiler adoption:** Require both fork verification suites (`dev checks` + `dev verify freestanding`), reproducible compiler provenance (exact SHA, build variant, binary SHA-256, `blood --version`, scoped Clang version, isolated `PATH` negative control), and independent Bor verification before recommending downstream adoption.
 - **Upstream compatibility:** Keep Krona-specific policy in Bor (`ADR-5`) and preserve a practical path back to official upstream releases.
+
+## Implementation & verification summary
+
+Implemented the pure-Blood `dev verify krona` downstream kernel verification runner and declared `[task.verify.variant.krona]` in `dev.toml`:
+
+- `tools/fork/verify_krona.blood` & `tools/fork/verify_krona_tests.blood`:
+  - `parse_verify_krona_args`: accepts `--dev`/`--release` and `--bor <path>` / `BLOOD_BOR_DIR`, failing closed when no Bor path is provided.
+  - `build_isolated_path` + runtime ambient `blood` directory detection (`blocked_dirs`): prepends isolated `${scratch}/cand-bin` containing the SHA-256-verified candidate binary and strips `~/.blood` plus any ambient `PATH` directory containing a `blood` binary (such as `~/.local/bin`), verified by a failing `which blood` negative control on `${scratch}/empty-bin` and an exact-path check on `${scratch}/cand-bin/blood`.
+  - `patch_bor_makefile_for_freestanding`: patches only the disposable `$TMPDIR` clone's `Makefile` to replace `BLOOD_CPU=-mgeneral-regs-only blood build $(@F:.a=) --release --emit staticlib -o $@` with `blood build $(@F:.a=) --target x86_64-unknown-none --release --emit staticlib -o $@` (with `BLOOD_CPU` unset in the environment).
+  - `verify_krona_archives_and_objects`: audits `build/krona.a` and `build/compat.a` via `audit_archive_undef_symbols`, audits standalone userspace binaries (`build/supervisor`, `build/unsupported/supervisor`, `build/handler`, `build/compat-trace/handler`) via `audit_undef_symbols`, and runs `require_clean_disasm` (red-zone + ISA audit) across `build/kernel.o`, `build/job.o`, `build/supervisor`, and `build/handler`.
+  - `format_krona_handoff_record`: prints the full 5-section adoption handoff record matching `docs/fork/freestanding.mara.md`.
+- `tools/fork/verify_freestanding.blood` & `tools/fork/verify_freestanding_tests.blood`: wired `bfork verify krona` dispatch and extended `audit_archive_undef_symbols` to admit intra-archive Blood cross-unit symbols (`blood$*`) defined within the same archive.
+- `dev.toml`: declared `[task.verify.variant.krona]` (`run = "target/fork/bfork verify krona"`, `needs = ["build"]`).
+
+### Reproducible Downstream Verification & Adoption Handoff Record
+
+- **convesoft/blood SHA:** `2e1da2893927b2b28d874093515f44fddcea6a6f` (PR #8 merged on `main`)
+- **Build variant & binary:** `--dev`, `target/fork/blood`, SHA-256 `8da30b92cbcdeacefc7888fe43446b9fc39444fd789be94ebce0c4ac08cafc03`, `blood 0.0.28 (store vintage #b6a0044a)`
+- **Scoped Clang:** `clang version 23.1.8 (https://github.com/llvm/llvm-project 8bd1f7f0e77138b8a5a310dd1d74e74510aa32a3)`
+- **PATH isolation:** PASS (`which blood` resolved only to `${scratch}/cand-bin/blood`; empty-bin negative control refused ambient fallback including `~/.local/bin/blood`)
+- **convesoft/bor SHA:** `21903852931b6c9f2925a9feb9070d5d3027d4d1` (`main`, source checkout clean before and after)
+- **Target configuration:** `--target x86_64-unknown-none --release --emit staticlib`, `BLOOD_CPU` unset (disposable Makefile override only)
+- **Verification verdicts:**
+  - `dev checks` (in `convesoft/blood`): PASS (`zban check`, `mara project validate`, `tools/fork` 0 lint findings, `kaizen --strict` 23/23, lint ratchet 0 new, `21/21` fork tests, `62/62` workspace tests).
+  - Bor host `blood check` + `blood lint` + `blood test`: PASS (`86/86` host tests passed, 0 lint).
+  - Bor `python3 -B tools/test_insn_check.py`: PASS (`23/23` unit tests).
+  - Bor `make check-boot`: PASS (all 5 EFI/compat image variants built, all `tools/insn_check.py` link-time audits passed including `--linked %/krona.so`, all 20 QEMU guests passed across `check-guests`, `check-builds`, `check-merge`, `check-uxn`).
+  - Archive & linked symbol audits: PASS (`build/krona.a` + `build/compat.a`: 0 leaked host symbols; `supervisor`, `unsupported/supervisor`, `handler`, `compat-trace/handler`: 0 undefined symbols).
+  - Red-zone & ISA audit: PASS (**0 red-zone accesses**, **0 SIMD/x87/TLS/cpuid/syscall** across `kernel.o=24862`, `job.o=473`, `supervisor=841`, `handler=225` = **26,401** instructions; down from 270 leaf red-zone accesses on official `0.0.28`).
+- **Replay command:** `BLOOD_BOR_DIR=<path-to-bor> dev verify krona` (disposable `$TMPDIR` scratch removed on exit).

@@ -213,7 +213,7 @@ pub fn audit_archive_undef_symbols(nm_u: str, nm_defined: str, external_allowed:
         }
         if parts.len() >= 3u64 {
             let sym: str = parts[parts.len() - 1u64].clone()
-            if sym.starts_with("__blood_") && !defined.contains(sym) {
+            if (sym.starts_with("__blood_") || sym.starts_with("blood$$") || sym.starts_with(".")) && !defined.contains(sym) {
                 defined.push(sym)
             }
         }
@@ -1234,7 +1234,7 @@ priv fn cmd_verify_freestanding(root: str, cache_root: str, args: [str]) -> Resu
 
 priv fn cmd_verify(root: str, cache_root: str, args: [str]) -> Result<u8, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     if args.len() == 0u64 {
-        return .Err("missing verify suite; expected `bfork verify freestanding [--dev|--release]`")
+        return .Err("missing verify suite; expected `bfork verify freestanding|krona [--dev|--release]`")
     }
     let suite: str = args[0u64].clone()
     let rest: Vec<str> = []
@@ -1242,5 +1242,8 @@ priv fn cmd_verify(root: str, cache_root: str, args: [str]) -> Result<u8, str> n
     if suite == "freestanding" {
         return cmd_verify_freestanding(root, cache_root, rest.view_of())
     }
-    .Err("unknown verify suite '${suite}' (expected freestanding)")
+    if suite == "krona" {
+        return cmd_verify_krona(root, cache_root, rest.view_of())
+    }
+    .Err("unknown verify suite '${suite}' (expected freestanding or krona)")
 }

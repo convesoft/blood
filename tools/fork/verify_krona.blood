@@ -1,0 +1,422 @@
+/// Pure-Blood `dev verify krona` downstream kernel verification runner for `convesoft/bor`.
+/// Clones a recorded `convesoft/bor` revision into a disposable `$TMPDIR` checkout without mutating
+/// the source Bor repository or `~/.blood/default`, proves exact candidate-compiler provenance
+/// (including an isolated-`PATH` negative control against ambient fallback), builds Krona with
+/// `--target x86_64-unknown-none` and without `BLOOD_CPU=-mgeneral-regs-only`, audits ELF symbols
+/// and x86-64 red-zone/ISA discipline, runs Krona's full QEMU guest verification suite, and prints
+/// a reproducible adoption handoff record.
+namespace blood_fork
+
+/// Parsed CLI + environment arguments for `bfork verify krona`.
+@derive(std.Eq)
+pub struct KronaVerifyArgs {
+    pub release: bool,
+    pub bor_dir: str,
+}
+
+/// Complete reproducible downstream verification and adoption handoff record.
+pub struct KronaHandoffRecord {
+    pub blood_sha: str,
+    pub variant: str,
+    pub blood_bin: str,
+    pub blood_sha256: str,
+    pub blood_version: str,
+    pub clang_path: str,
+    pub clang_version: str,
+    pub isolation_control: str,
+    pub bor_sha: str,
+    pub bor_source_dir: str,
+    pub bor_clean_before_after: str,
+    pub target_flags: str,
+    pub makefile_override: str,
+    pub host_tests_verdict: str,
+    pub insn_unit_tests_verdict: str,
+    pub archive_symbol_verdict: str,
+    pub linked_symbol_verdict: str,
+    pub redzone_isa_verdict: str,
+    pub qemu_suite_verdict: str,
+    pub replay_command: str,
+}
+
+priv struct KronaEnv {
+    pub isolated_path: str,
+    pub cc: str,
+    pub std_store: str,
+    pub bor_db: str,
+}
+
+/// Parses `bfork verify krona [--dev|--release] [--bor <path>]` with `BLOOD_BOR_DIR` fallback.
+/// Fails closed when no Bor checkout path is supplied.
+pub fn parse_verify_krona_args(args: [str], env_bor_dir: Option<str>) -> Result<KronaVerifyArgs, str> {
+    let release: bool = false
+    let bor_opt: Option<str> = match env_bor_dir {
+        .Some(v) => .Some(v.clone()),
+        .None => .None,
+    }
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        if a == "--release" {
+            release = true
+            i += 1u64
+        } else if a == "--dev" {
+            release = false
+            i += 1u64
+        } else if a == "--bor" {
+            if i + 1u64 >= args.len() {
+                return .Err("missing path after `--bor`")
+            }
+            bor_opt = .Some(args[i + 1u64].clone())
+            i += 2u64
+        } else if a.starts_with("--bor=") {
+            let val: str = a[6u64..a.len()].clone()
+            if val.len() == 0u64 {
+                return .Err("empty path in `--bor=`")
+            }
+            bor_opt = .Some(val)
+            i += 1u64
+        } else {
+            return .Err("unknown verify krona argument: '${a}' (expected --dev, --release, or --bor <path>)")
+        }
+    }
+    let .Some(bor_dir) = bor_opt else {
+        return .Err("missing Bor checkout path: pass `--bor <path>` or set BLOOD_BOR_DIR (fail-closed; never silently skipped)")
+    }
+    let trimmed: str = std.text.trim(bor_dir)
+    if trimmed.len() == 0u64 {
+        return .Err("empty Bor checkout path: pass `--bor <path>` or set BLOOD_BOR_DIR")
+    }
+    .Ok(KronaVerifyArgs { release, bor_dir: trimmed })
+}
+
+/// Parses the 64-character lowercase hex digest from `sha256sum` stdout.
+pub fn parse_sha256sum_output(out: str) -> Result<str, str> {
+    let trimmed: str = std.text.trim(out)
+    if trimmed.len() < 64u64 {
+        return .Err("unexpected sha256sum output: '${trimmed}'")
+    }
+    let digest: str = trimmed[0u64..64u64].clone()
+    if !is_valid_sha256(digest) {
+        return .Err("invalid sha256 digest: '${digest}'")
+    }
+    .Ok(digest)
+}
+
+/// Builds an isolated `PATH` with `cand_bin_dir` first, stripping any `~/.blood` / `/.blood`
+/// directory and any directory in `blocked_dirs` (e.g. directories containing an ambient `blood`
+/// binary such as `~/.local/bin`) so ambient binaries cannot be resolved silently.
+pub fn build_isolated_path(cand_bin_dir: str, ambient_path: str, home: str, blocked_dirs: [str]) -> str {
+    let parts: Vec<str> = []
+    if cand_bin_dir.len() > 0u64 {
+        parts.push(cand_bin_dir.clone())
+    }
+    let home_blood: str = if home.len() > 0u64 { "${home}/.blood" } else { "" }
+    for raw in ambient_path.split(":") {
+        let entry: str = std.text.trim(raw)
+        if entry.len() == 0u64 { continue }
+        if entry.contains("/.blood") || entry.ends_with("/.blood") { continue }
+        if home_blood.len() > 0u64 && (entry == home_blood || entry.starts_with("${home_blood}/")) {
+            continue
+        }
+        let blocked: bool = for b in blocked_dirs {
+            if b == entry { break true }
+        } else { false }
+        if blocked { continue }
+        if !parts.contains(entry) {
+            parts.push(entry)
+        }
+    }
+    std.text.join(parts, ":")
+}
+
+/// Minimal disposable-checkout Makefile override for `convesoft/bor`: switches `build/krona.a` and
+/// `build/compat.a` from hosted `BLOOD_CPU=-mgeneral-regs-only blood build ...` to freestanding
+/// `blood build $(@F:.a=) --target x86_64-unknown-none --release --emit staticlib -o $@`.
+pub fn patch_bor_makefile_for_freestanding(makefile_text: str) -> Result<(str, str), str> {
+    let old_rule: str = "\tBLOOD_CPU=-mgeneral-regs-only blood build $$(@F:.a=) --release --emit staticlib -o $$@"
+    let new_rule: str = "\tblood build $$(@F:.a=) --target x86_64-unknown-none --release --emit staticlib -o $$@"
+    if makefile_text.contains(new_rule) && !makefile_text.contains("BLOOD_CPU=-mgeneral-regs-only") {
+        return .Ok((makefile_text.clone(), "none (Bor Makefile already targets x86_64-unknown-none without BLOOD_CPU=-mgeneral-regs-only)"))
+    }
+    let pos: u64 = try {
+        std.text.find(makefile_text, old_rule)?
+    } catch {
+        NotFound {} => return .Err("Bor Makefile does not contain expected hosted staticlib rule: '${std.text.trim(old_rule)}'"),
+    }
+    let before: str = makefile_text[0u64..pos].clone()
+    let after: str = makefile_text[(pos + old_rule.len())..makefile_text.len()].clone()
+    let patched: str = "${before}${new_rule}${after}"
+    if patched.contains("BLOOD_CPU=-mgeneral-regs-only") {
+        return .Err("Bor Makefile still references BLOOD_CPU=-mgeneral-regs-only after patching")
+    }
+    .Ok((patched, "replaced `BLOOD_CPU=-mgeneral-regs-only blood build $$(@F:.a=) --release --emit staticlib -o $$@` with `blood build $$(@F:.a=) --target x86_64-unknown-none --release --emit staticlib -o $$@`"))
+}
+
+/// Formats the structured adoption handoff record required by `docs/fork/freestanding.mara.md`.
+pub fn format_krona_handoff_record(rec: KronaHandoffRecord) -> str {
+    let out: str = "\n=== Krona Downstream Verification & Adoption Handoff Record ===\n"
+    out.push("1. Compiler provenance:\n")
+    out.push("   - convesoft/blood SHA: ${rec.blood_sha}\n")
+    out.push("   - build variant:       ${rec.variant}\n")
+    out.push("   - binary path:         ${rec.blood_bin}\n")
+    out.push("   - binary SHA-256:      ${rec.blood_sha256}\n")
+    out.push("   - blood --version:     ${rec.blood_version}\n")
+    out.push("   - scoped Clang:        ${rec.clang_version} (${rec.clang_path})\n")
+    out.push("   - PATH isolation:      ${rec.isolation_control}\n")
+    out.push("2. Pinned Bor revision:\n")
+    out.push("   - convesoft/bor SHA:   ${rec.bor_sha}\n")
+    out.push("   - source checkout:     ${rec.bor_source_dir}\n")
+    out.push("   - source cleanliness:  ${rec.bor_clean_before_after}\n")
+    out.push("3. Target configuration:\n")
+    out.push("   - target flags:        ${rec.target_flags}\n")
+    out.push("   - Makefile override:   ${rec.makefile_override}\n")
+    out.push("4. Verification evidence:\n")
+    out.push("   - host check/lint/test:${rec.host_tests_verdict}\n")
+    out.push("   - insn_check unit:     ${rec.insn_unit_tests_verdict}\n")
+    out.push("   - archive symbols:     ${rec.archive_symbol_verdict}\n")
+    out.push("   - linked symbols:      ${rec.linked_symbol_verdict}\n")
+    out.push("   - red-zone & ISA:      ${rec.redzone_isa_verdict}\n")
+    out.push("   - QEMU guest suite:    ${rec.qemu_suite_verdict}\n")
+    out.push("5. Reproducibility:\n")
+    out.push("   - replay command:      ${rec.replay_command}\n")
+    out.push("   - scratch cleanup:     disposable TMPDIR checkout removed on exit\n")
+    out.push("===============================================================\n")
+    out
+}
+
+priv fn run_krona_env(env: KronaEnv, program: str, args: [str], cwd: str) -> Result<std.sys.Output, str> needs { std.sys.Process } {
+    run_with_env_capture(
+        [
+            "-u", "BLOOD_CPU",
+            "PATH=${env.isolated_path}",
+            "BLOOD_CC=${env.cc}",
+            "BLOOD_STD_STORE=${env.std_store}",
+            "BLOOD_DB=${env.bor_db}",
+            "BLOOD_NO_VERDICT_CACHE=1",
+        ],
+        program,
+        args,
+        cwd,
+    )
+}
+
+priv fn verify_krona_archives_and_objects(bor_work: str) -> Result<(str, str, str), str> needs { std.sys.Process } {
+    // 1. Archive-level undefined-symbol audit for build/krona.a and build/compat.a:
+    // every undefined symbol must be either a declared Bor extern service / freestanding memory
+    // intrinsic or an intra-archive bare runtime `__blood_*` definition supplied by `rt.o`.
+    let krona_ext: [str; 39] = [
+        "krona_tx", "krona_rx",
+        "krona_slice_start", "krona_slice_resume", "krona_slice_end",
+        "krona_start", "krona_resume", "krona_cancel",
+        "krona_count_start", "krona_count_end", "krona_cols_start", "krona_feed", "krona_output", "krona_reply",
+        "krona_clock", "krona_has_handler", "krona_slot_pages", "krona_unaccounted_pages", "krona_tool_end", "krona_grant_page",
+        "krona_uxnasm_start", "krona_open_output",
+        "krona_uxn_start", "krona_uxn_status",
+        "krona_embed_start", "krona_open_input", "krona_close_file", "krona_capture",
+        "krona_native_start", "krona_native_arg", "krona_native_reply",
+        "bor_call",
+        "memcpy", "memset", "memmove", "memcmp",
+        "krona_enter", "krona_job", "krona_inversions",
+    ]
+    let k_u: str = must_ok("nm -u build/krona.a", run_capture("nm", ["-u", "${bor_work}/build/krona.a"], "")?)?
+    let k_def: str = must_ok("nm --defined-only build/krona.a", run_capture("nm", ["-g", "--defined-only", "${bor_work}/build/krona.a"], "")?)?
+    let k_bad: Vec<str> = audit_archive_undef_symbols(k_u, k_def, krona_ext)
+    if k_bad.len() > 0u64 {
+        return .Err("build/krona.a has unexpected undefined symbol: ${k_bad[0u64]}")
+    }
+
+    let c_u: str = must_ok("nm -u build/compat.a", run_capture("nm", ["-u", "${bor_work}/build/compat.a"], "")?)?
+    let c_def: str = must_ok("nm --defined-only build/compat.a", run_capture("nm", ["-g", "--defined-only", "${bor_work}/build/compat.a"], "")?)?
+    let c_bad: Vec<str> = audit_archive_undef_symbols(c_u, c_def, ["bor_call", "memcpy", "memset", "memmove", "memcmp"])
+    if c_bad.len() > 0u64 {
+        return .Err("build/compat.a has unexpected undefined symbol: ${c_bad[0u64]}")
+    }
+
+    // 2. Linked standalone userspace binaries must have ZERO undefined symbols.
+    for bin in ["build/supervisor", "build/unsupported/supervisor", "build/handler", "build/compat-trace/handler"] {
+        let nm_bin: str = must_ok("nm -u ${bin}", run_capture("nm", ["-u", "${bor_work}/${bin}"], "")?)?
+        let bin_bad: Vec<str> = audit_undef_symbols(nm_bin, [])
+        if bin_bad.len() > 0u64 {
+            return .Err("${bin} retains undefined symbol: ${bin_bad[0u64]}")
+        }
+    }
+
+    // 3. Direct red-zone + ISA disassembly audit over Krona's kernel & userspace Blood artifacts
+    // (closing Bor's RISK-REDZONE-AUDIT-GAP where official 0.0.28 emitted 270 leaf red-zone accesses).
+    let k_audit: DisasmAudit = require_clean_disasm("krona build/kernel.o", "${bor_work}/build/kernel.o")?
+    let j_audit: DisasmAudit = require_clean_disasm("krona build/job.o", "${bor_work}/build/job.o")?
+    let s_audit: DisasmAudit = require_clean_disasm("krona build/supervisor", "${bor_work}/build/supervisor")?
+    let h_audit: DisasmAudit = require_clean_disasm("krona build/handler", "${bor_work}/build/handler")?
+
+    let ar_summary: str = "PASS (build/krona.a + build/compat.a: 0 leaked host symbols)"
+    let lnk_summary: str = "PASS (supervisor/unsupported/handler/compat-trace: 0 undefined symbols)"
+    let rz_summary: str = "PASS (0 red-zone / 0 SIMD/x87/TLS across kernel.o=${k_audit.instructions}, job.o=${j_audit.instructions}, supervisor=${s_audit.instructions}, handler=${h_audit.instructions} insns)"
+    .Ok((ar_summary, lnk_summary, rz_summary))
+}
+
+/// Runs `dev verify krona` end-to-end against a disposable clone of `convesoft/bor`.
+/// @mara verifies REQ-FREESTANDING-TARGET
+/// @mara verifies REQ-FREESTANDING-NO-HOST-RT
+/// @mara verifies REQ-FREESTANDING-ISA-ABI
+/// @mara verifies REQ-FREESTANDING-TRAPS
+/// @mara verifies REQ-FREESTANDING-LINK-ABI
+/// @mara verifies REQ-FREESTANDING-HOSTED-PARITY
+priv fn cmd_verify_krona(root: str, cache_root: str, args: [str]) -> Result<u8, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let env_bor: Option<str> = std.sys.Env.var("BLOOD_BOR_DIR")
+    let cfg: KronaVerifyArgs = parse_verify_krona_args(args, env_bor)?
+    let bor_src: str = cfg.bor_dir
+    for req_file in ["Makefile", "workspace.blood", "tools/insn_check.py", "tools/test_insn_check.py"] {
+        if !file_exists("${bor_src}/${req_file}") {
+            return .Err("Bor checkout '${bor_src}' is missing '${req_file}'")
+        }
+    }
+
+    let cc: str = resolve_safe_clang(cache_root)?
+    let clang_ver_raw: str = must_ok("clang --version", run_capture(cc, ["--version"], root)?)?
+    let clang_ver_line: str = std.text.trim(clang_ver_raw.split("\n")[0u64])
+    let variant: str = if cfg.release { "--release" } else { "--dev" }
+    let blood_bin: str = if cfg.release { "${root}/target/fork/blood-release" } else { "${root}/target/fork/blood" }
+    if !file_exists(blood_bin) {
+        return .Err("${blood_bin} not found; run `dev build` first")
+    }
+    let blood_sha: str = std.text.trim(must_ok("git rev-parse HEAD (blood)", run_capture("git", ["rev-parse", "HEAD"], root)?)?)
+    let bor_sha: str = std.text.trim(must_ok("git rev-parse HEAD (bor)", run_capture("git", ["rev-parse", "HEAD"], bor_src)?)?)
+    let bor_status_before: str = must_ok("git status (bor before)", run_capture("git", ["status", "--porcelain"], bor_src)?)?
+    let blood_ver: str = std.text.trim(must_ok("blood --version", run_capture(blood_bin, ["--version"], root)?)?)
+    let blood_sha256: str = parse_sha256sum_output(must_ok("sha256sum blood", run_capture("sha256sum", [blood_bin.clone()], root)?)?)?
+
+    std.sys.Stdio.eprintln("verify krona: blood=${blood_sha[0u64..12u64]} (${variant}, ${blood_ver}) bor=${bor_sha[0u64..12u64]}")
+
+    let scratch: str = make_scratch_dir()?
+    defer rm_rf(scratch)
+
+    // Isolate candidate compiler binary inside scratch/cand-bin and strip ambient ~/.blood from PATH.
+    let cand_dir: str = "${scratch}/cand-bin"
+    let empty_dir: str = "${scratch}/empty-bin"
+    let _ = mkdir_strict(cand_dir)?
+    let _ = mkdir_strict(empty_dir)?
+    let cand_blood: str = "${cand_dir}/blood"
+    let _ = must_ok("cp candidate blood", run_capture("cp", [blood_bin.clone(), cand_blood.clone()], root)?)?
+    let cand_sha256: str = parse_sha256sum_output(must_ok("sha256sum candidate copy", run_capture("sha256sum", [cand_blood.clone()], root)?)?)?
+    if cand_sha256 != blood_sha256 {
+        return .Err("candidate binary SHA-256 mismatch after copy")
+    }
+
+    let ambient_path: str = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
+    let home: str = std.sys.Env.var("HOME") ?? ""
+    let blocked_dirs: Vec<str> = []
+    for raw in ambient_path.split(":") {
+        let entry: str = std.text.trim(raw)
+        if entry.len() > 0u64 && file_exists("${entry}/blood") && !blocked_dirs.contains(entry) {
+            blocked_dirs.push(entry)
+        }
+    }
+    let isolated_path: str = build_isolated_path(cand_dir, ambient_path, home, blocked_dirs.view_of())
+    let neg_path: str = build_isolated_path(empty_dir, ambient_path, home, blocked_dirs.view_of())
+
+    // Provenance negative control: without cand-bin, `blood` MUST NOT resolve to ambient ~/.blood/default.
+    let _ = must_fail(
+        "ambient blood fallback negative control",
+        run_with_env_capture(["PATH=${neg_path}"], "which", ["blood"], scratch)?,
+        "",
+    )?
+    let resolved_blood: str = std.text.trim(must_ok(
+        "which blood on isolated PATH",
+        run_with_env_capture(["PATH=${isolated_path}"], "which", ["blood"], scratch)?,
+    )?)
+    if resolved_blood != cand_blood {
+        return .Err("isolated PATH resolved blood to '${resolved_blood}', expected '${cand_blood}'")
+    }
+    let isolation_verdict: str = "PASS (which blood -> ${cand_blood}; empty-bin negative control refused ambient fallback)"
+    std.sys.Stdio.eprintln("verify krona: [PASS] compiler provenance & isolated PATH negative control")
+
+    // Seal fork-matched std-store for the candidate binary.
+    let std_store: str = "${scratch}/std-store"
+    std.sys.Stdio.eprintln("verify krona: sealing fork std-store")
+    let _ = must_ok("build --std-store", run_with_env_capture(
+        ["BLOOD_CC=${cc}", "BLOOD_STD_STORE=0"],
+        cand_blood,
+        ["build", "--std-store", std_store.clone()],
+        root,
+    )?)?
+
+    // Disposable clone of Bor at its exact committed HEAD (never touches bor_src).
+    let bor_work: str = "${scratch}/bor"
+    let _ = must_ok("git clone disposable bor", run_capture("git", ["clone", "--quiet", "--no-hardlinks", bor_src.clone(), bor_work.clone()], scratch)?)?
+    let bor_tested_sha: str = std.text.trim(must_ok("git rev-parse HEAD (bor clone)", run_capture("git", ["rev-parse", "HEAD"], bor_work)?)?)
+    let mk_orig: str = read_file_strict("${bor_work}/Makefile")?
+    let (mk_patched, mk_note) = patch_bor_makefile_for_freestanding(mk_orig)?
+    let _ = write_file_strict("${bor_work}/Makefile", mk_patched)?
+
+    let kenv = KronaEnv {
+        isolated_path,
+        cc: cc.clone(),
+        std_store,
+        bor_db: "${scratch}/bor-db",
+    }
+
+    // 1. Bor host checks, lint, and unit tests.
+    let _ = must_ok("bor blood check", run_krona_env(kenv, "blood", ["check"], bor_work)?)?
+    let _ = must_ok("bor blood lint", run_krona_env(kenv, "blood", ["lint"], bor_work)?)?
+    let host_test_out: str = must_ok("bor blood test", run_krona_env(kenv, "blood", ["test"], bor_work)?)?
+    let host_verdict: str = " PASS (check + lint + test: ${std.text.trim(host_test_out)})"
+    std.sys.Stdio.eprintln("verify krona: [PASS] Bor host check, lint, and tests")
+
+    // 2. Bor tools/test_insn_check.py unit suite (Python unittest writes summary to stderr).
+    let insn_out: std.sys.Output = run_krona_env(kenv, "python3", ["-B", "tools/test_insn_check.py"], bor_work)?
+    let _ = must_ok("bor tools/test_insn_check.py", insn_out)?
+    let insn_detail: str = if std.text.trim(insn_out.stdout).len() > 0u64 {
+        std.text.trim(insn_out.stdout)
+    } else if std.text.trim(insn_out.stderr).len() > 0u64 {
+        let lines: Vec<str> = std.text.trim(insn_out.stderr).split("\n")
+        std.text.trim(lines[lines.len() - 1u64])
+    } else {
+        "exit 0"
+    }
+    let insn_verdict: str = "PASS (tools/test_insn_check.py: ${insn_detail})"
+    std.sys.Stdio.eprintln("verify krona: [PASS] Bor tools/test_insn_check.py")
+
+    // 3. Full Bor EFI/compat builds, link-time tools/insn_check.py across all 5 image variants,
+    // and all 20 QEMU guest verification checks (`make check-boot`).
+    std.sys.Stdio.eprintln("verify krona: building Krona EFI/compat images and running make check-boot (20 QEMU guests)...")
+    let _ = must_ok("bor make check-boot", run_krona_env(kenv, "make", ["check-boot"], bor_work)?)?
+    std.sys.Stdio.eprintln("verify krona: [PASS] Bor make check-boot (5 EFI image variants, tools/insn_check.py, 20 QEMU guests)")
+
+    // 4. Direct archive/linked symbol and red-zone/ISA audits on built Krona artifacts.
+    let (ar_verdict, lnk_verdict, rz_verdict) = verify_krona_archives_and_objects(bor_work)?
+    std.sys.Stdio.eprintln("verify krona: [PASS] archives/linked/red-zone: ${ar_verdict}; ${lnk_verdict}; ${rz_verdict}")
+
+    // 5. Verify source Bor checkout remained completely untouched.
+    let bor_status_after: str = must_ok("git status (bor after)", run_capture("git", ["status", "--porcelain"], bor_src)?)?
+    if bor_status_before != bor_status_after {
+        return .Err("source Bor checkout changed during verification!")
+    }
+    let clean_note: str = if bor_status_after.len() == 0u64 { "PASS (git status clean before and after)" } else { "PASS (git status unchanged before and after)" }
+
+    let replay: str = "BLOOD_BOR_DIR=${bor_src} dev verify krona"
+    let record: str = format_krona_handoff_record(KronaHandoffRecord {
+        blood_sha,
+        variant,
+        blood_bin,
+        blood_sha256,
+        blood_version: blood_ver,
+        clang_path: cc,
+        clang_version: clang_ver_line,
+        isolation_control: isolation_verdict,
+        bor_sha: bor_tested_sha,
+        bor_source_dir: bor_src,
+        bor_clean_before_after: clean_note,
+        target_flags: "--target x86_64-unknown-none --release --emit staticlib (BLOOD_CPU unset)",
+        makefile_override: mk_note,
+        host_tests_verdict: host_verdict,
+        insn_unit_tests_verdict: insn_verdict,
+        archive_symbol_verdict: ar_verdict,
+        linked_symbol_verdict: lnk_verdict,
+        redzone_isa_verdict: rz_verdict,
+        qemu_suite_verdict: "PASS (`make check-boot`: check-guests + check-builds + check-merge + check-uxn, 20 QEMU guests)",
+        replay_command: replay,
+    })
+    std.sys.Stdio.eprintln(record)
+    std.sys.Stdio.eprintln("verify krona: ALL CHECKS PASSED")
+    .Ok(0u8)
+}

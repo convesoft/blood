@@ -1,9 +1,10 @@
 ---
 title: Implement freestanding x86-64 target (x86_64-unknown-none) for kernel code
-status: todo
+status: done
 type: epic
 priority: high
 created_at: 2026-12-30T21:39:09Z
+closed_at: 2026-12-31T13:16:46Z
 ---
 
 Goal: make `convesoft/blood` compile freestanding x86-64 (`x86_64-unknown-none`) ELF64 objects and static libraries suitable for operating system kernels such as Krona without Linux, POSIX, or libc runtime dependencies, red-zone violations, implicit SIMD/FP/TLS instructions, or silent removal of Blood safety checks, while preserving hosted-target behavior and keeping fork deltas small against upstream Blood.
@@ -41,3 +42,17 @@ Normative product intent lives in `docs/fork/freestanding.mara.md`:
 - **Heap allocation:** Defer a general-purpose kernel allocator until a concrete workload requires one. Preserve the non-allocating freestanding subset and reject unsupported dependencies clearly.
 - **Upstream compatibility:** Minimize divergence, reuse existing compiler abstractions, and preserve a practical path back to official upstream releases.
 - **Handoff from `blf-907xeq`:** Because `std/rt/*.blood` calls `std.os.target()` (which fails closed on `os_tag = 4` under the 4-variant `v0.0.27` seed bridge), `blf-907xeq` lands the minimal bare emit-closure boundary (`close_emit_target`, `CloseRuntimePolicy.OmitBareStrFlush`, `push_noop_crash_stubs`, `RUNTIME_COMMON_C_DECLS`) so bare `--emit staticlib` and `--emit ir` work end-to-end while keeping `TargetProfile.is_freestanding() == false`. `blf-f6t6ky` replaces that interim hosted `write_unit_runtime` unit with a genuine zero-libc, zero-TLS 64-bit freestanding runtime unit.
+
+## Roadmap completion summary
+
+All 7 implementation and verification increments of the `x86_64-unknown-none` freestanding compiler roadmap are complete and verified:
+
+1. `blf-907xeq` — PR #3 (`2e6799891`): target identity (`x86_64-unknown-none`, `none-x64`, `x86_64-unknown-none-elf`), `TargetOsKind.Bare`, `os_tag = 4`, `@target(os = "none")`, `Ffi.none`, `Option<ErrnoKind>`, bare `staticlib`/`ir` routing, hosted link/LTO/`--rt-prefix` refusals, cache isolation.
+2. `blf-f6t6ky` — PR #4 (`104b9dfc2`): dedicated 64-bit freestanding runtime `compiler/llvm/runtime/bare.blood`, direct `fastcc` `@export` wrappers, centralized `bare_unsupported_op`, post-emit `bare_check_emitted_ir` guard.
+3. `blf-4v90gy` — PR #5 (`8c7b2203f`): kernel-safe x86-64 codegen (`noredzone`, `-x87,-mmx,-sse` enforced after overrides, no inline stack probes, disabled `BMI2`/`CRC32C`/`PCLMUL`/crypto/preemption, `-ffreestanding -mno-red-zone -mgeneral-regs-only -fno-stack-protector`, `-fPIC` default on bare C sources, expanded `c_flag_allowed`).
+4. `blf-67jj7a` — PR #6 (`ab2da8e88`): site-free, blame-free `ud2` trap lowering (`unit_strips_blame`, `ptr null` trap site, zero per-function `.fn_*` blame tables on bare) preserving all 6 safety checks and typed `fails { ... }`.
+5. `blf-z43cfs` — PR #7 (`f79508a32`): bare-only `@c_fn(..., signal_safe: true)` staticlib rooting and hook-free freestanding C11 `--emit-header`.
+6. `blf-3ra6pj` — PR #8 (`2e1da2893`): pure-Blood `dev verify freestanding` suite, bare entry IR & `--dev` dead-decl hardening (`bare_rt_decl_allowed`), and Mara acceptance of all 6 `REQ-FREESTANDING-*` requirements.
+7. `blf-n3nk5x` — PR #9 (`feat/dev-verify-krona`): pure-Blood `dev verify krona` downstream kernel verifier proving compiler provenance (isolated `PATH` negative control), Bor `21903852931b` host tests (`86/86`), `tools/test_insn_check.py`, all 5 EFI/compat image builds & `tools/insn_check.py` audits, 0 leaked host symbols, 0 red-zone accesses across 26,401 kernel/userspace instructions, and all 20 QEMU guests (`make check-boot`).
+
+Downstream adoption inside `convesoft/bor` (`bor-g6ax28`) stays cleanly separated as its own increment in `convesoft/bor` (`ADR-5`).

@@ -35,5 +35,9 @@ weight = "light"
 run = "target/fork/bfork verify freestanding"
 needs = ["build"]
 
+[task.verify.variant.krona]
+run = "target/fork/bfork verify krona"
+needs = ["build"]
+
 [task.checks]
 needs = ["check", { task = "check", variant = "assumptions" }, { task = "test", variant = "after-check" }]
