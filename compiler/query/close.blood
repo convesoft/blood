@@ -3841,9 +3841,9 @@ pub fn stage_link<R: blood_core.Reads + FrontReads>(mut ctx: R, product: blood_c
 
 /// Which `std.rt.*` helper bits a closed target may leave unbound before emission.
 /// Bare-metal emit closures omit `rt_str_flush_bits()` (`str_clone_val`, `str_free_val`,
-/// `buf_flush`) until the freestanding runtime lands: static (`cap == 0`) and SSO `str` values
-/// skip those helpers, the slow retain/drop branches route through `@__blood_rt_trap`, and bare
-/// targets have no hosted buffer cache to flush.
+/// `buf_flush`): static (`cap == 0`) and SSO `str` values skip those helpers, the slow
+/// retain/drop branches route through `@__blood_rt_trap`, and bare targets have no hosted buffer
+/// cache to flush.
 @derive(Copy, Eq)
 priv enum CloseRuntimePolicy {
     RequireAll

@@ -87,6 +87,9 @@ pub fn body_scalar(m: BirModule, ty: u32) -> BirScalar {
 /// When `nofull` is true, the caller has proved this `BufPush`'s destination buffer is a live
 /// allocation with `len < cap < CAP_LIMIT`, so the grow guard and capacity load can be omitted.
 pub fn push_core_op(mut e: Emit, mut fe: FnEmitter, c: FnCtx, scan: CheckScan, m: BirModule, op: BirOp, nofull: bool = false) fails { BodyGap } {
+    if target_is_bare(c.target) && bare_unsupported_op(op) is .Some(what) {
+        fail BodyGap { reason: "target '${target_profile(c.target).triple()}' has no ${what}" }
+    }
     match op {
         BirOp.Const { .. } | BirOp.Unary { .. } | BirOp.Binary { .. } | BirOp.MathUnary { .. } | BirOp.CarryArith { .. }
         | BirOp.Cast { .. } | BirOp.BlackBox { .. } => push_scalar_op(mut e, mut fe, c, m, op)?

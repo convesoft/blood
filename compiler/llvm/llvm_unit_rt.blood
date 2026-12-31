@@ -357,12 +357,6 @@ priv fn push_darwin_shared_tls_accessors(mut out: str) {
     }
 }
 
-/// C declarations shared by POSIX and interim bare-metal `rt.ll` units until the freestanding runtime lands.
-priv const RUNTIME_COMMON_C_DECLS: [str; 12] = [
-    "printf", "dprintf", "fflush", "_exit", "malloc", "posix_memalign",
-    "free", "dup2", "snprintf", "_longjmp", "getenv", "write",
-]
-
 priv fn write_unit_runtime(rt: RtInput, image: CrashImage) -> str fails { BodyGap } {
     let mode = rt.mode
     if mode is RtMode.Shared { fail BodyGap { reason: "shared runtime is supplied by the host" } }
@@ -370,7 +364,8 @@ priv fn write_unit_runtime(rt: RtInput, image: CrashImage) -> str fails { BodyGa
     if target_is_freestanding(target) {
         return match target {
             LlvmTarget.Wasm32Unknown => rt.emit_wasm_rt_ir()?
-            _ => fail BodyGap { reason: "no freestanding page source for target ${rt.target}" }
+            LlvmTarget.X86_64None => bare_rt_ir(rt, target)?
+            _ => fail BodyGap { reason: "no freestanding runtime for target ${rt.target}" }
         }
     }
     let exports = mode is RtMode.Library || mode is RtMode.HostExport
@@ -390,21 +385,20 @@ priv fn write_unit_runtime(rt: RtInput, image: CrashImage) -> str fails { BodyGa
         // Define write before the stderr helper would declare it as an external.
         push_wasi_stdio(mut out)
     } else {
-        // Bare-metal targets have no POSIX signals, errno, or host environment; keep only the C
-        // declarations referenced by the shared runtime helpers until the freestanding runtime lands.
-        push_c_decls(mut decls, RUNTIME_COMMON_C_DECLS, target)
-        if !target_is_bare(target) {
-            let errno_fn = require_errno_fn(target)?
-            push_c_decls(mut decls, ["sigaltstack", "sigaction", "sigprocmask", "raise", errno_fn], target)
-            if target_is_darwin(target) {
-                push_c_decls(mut decls, ["_NSGetEnviron", "mmap"], target)
-                decls.push(external_global_row("@__dso_handle", "@__dso_handle = external hidden constant i8"))
-            } else {
-                push_c_decls(
-                    mut decls, ["open", "fstat", "mmap", "munmap", "close", "getauxval"], target,
-                )
-                decls.push(external_global_row("@environ", "@environ = external global ptr"))
-            }
+        let errno_fn = require_errno_fn(target)?
+        push_c_decls(mut decls, [
+            "printf", "dprintf", "fflush", "_exit", "malloc", "posix_memalign",
+            "free", "dup2", "snprintf", "_longjmp", "getenv", "write",
+            "sigaltstack", "sigaction", "sigprocmask", "raise", errno_fn,
+        ], target)
+        if target_is_darwin(target) {
+            push_c_decls(mut decls, ["_NSGetEnviron", "mmap"], target)
+            decls.push(external_global_row("@__dso_handle", "@__dso_handle = external hidden constant i8"))
+        } else {
+            push_c_decls(
+                mut decls, ["open", "fstat", "mmap", "munmap", "close", "getauxval"], target,
+            )
+            decls.push(external_global_row("@environ", "@environ = external global ptr"))
         }
     }
     decls.push(c_decl("llvm.uadd.with.overflow.i64", DECL_UADD_OVF_I64))

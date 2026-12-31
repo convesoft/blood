@@ -871,6 +871,9 @@ pub fn emit_function(mut e: Emit, mut run: FnEmit, m: BirModule) -> IrFnDef fail
         record_wasm_host_export_demands(mut e.traps, def.sym, m, mut e.memo, run.ctx.f, run.ops, run.state.traps.trap_interns > 0u64)
     }
     merge_traps(mut e.traps, move run.state.traps); run.state.traps = trap_table()
+    if target_is_bare(run.ctx.target) {
+        bare_check_emitted_ir(run.ctx.target, run.state.tls_refs.view_of(), e.traps.sites.view_of(), e.out)?
+    }
     track_tls(mut e.memo, run.state.tls_refs)
     e.glue = move run.state.glue; run.state.glue = Vec.new()
     e.glue_ops = move run.state.glue_ops; run.state.glue_ops = Vec.new()

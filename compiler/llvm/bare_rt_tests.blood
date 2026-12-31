@@ -1,0 +1,207 @@
+/// Freestanding 64-bit bare-metal runtime (`x86_64-unknown-none`) unit tests.
+namespace compiler;
+
+priv fn bare_test_fn(reg_types: Vec<u32>, blocks: Vec<BirBlock>, budget: Option<BirBudget>) -> BirFunction {
+    BirFunction {
+        def: 0,
+        always_inline: false,
+        budget,
+        overflow: Option.None,
+        params: [],
+        return_type: 0,
+        slots: [],
+        reg_types: reg_types.clone(),
+        blocks: blocks.clone(),
+        uses_arena: false,
+        fails: Option.None,
+        wired: [],
+        needs: [],
+        call_caps: [],
+    }
+}
+
+test "bare x86-64 write_unit_runtime emits zero libc, zero TLS, zero ctors, and covers bare RT_SIGS" {
+    for mode in [RtMode.Library, RtMode.Program] {
+        let rt = RtInput {
+            target: "x86_64-unknown-none",
+            mode,
+            arena_capacity_bytes: 0,
+            unchecked_bounds: false,
+            ignore_site: false,
+        }
+        let ir = write_unit_runtime(rt, CrashImage.Local)?
+        assert ir.contains("target triple = \"x86_64-unknown-none\"")
+        assert ir.contains("target datalayout = \"${shard_layout(.X86_64None)}\"")
+        assert ir.contains("@__blood_buf_empty = hidden global [8 x i8] zeroinitializer, align 64")
+        assert ir.contains("@.blame_host = hidden unnamed_addr constant")
+        assert ir.contains("@.blame_caller = hidden unnamed_addr constant")
+        assert ir.contains("@.blame_callee = hidden unnamed_addr constant")
+        assert ir.contains("define hidden void @__blood_blame(")
+        assert ir.contains("define hidden void @__blood_rt_trap(")
+        assert ir.contains("define hidden void @__blood_fail_report(")
+        assert ir.contains("define hidden void @__blood_trap_bounds_check(")
+        assert ir.contains("define hidden void @__blood_trap_integer_overflow(")
+        assert ir.contains("define hidden void @__blood_trap_bounds(")
+        assert ir.contains("define hidden void @__blood_trap_overflow_among(")
+        assert ir.contains("define hidden void @__blood_rt_init()")
+        assert ir.contains("define hidden void @__blood_rt_thread_init()")
+        assert ir.contains("call void @llvm.trap()")
+
+        for forbidden in [
+            "thread_local", "@llvm.threadlocal.address.p0", "@llvm.global_ctors",
+            "@dprintf", "@printf", "@fflush", "@_exit", "@malloc", "@free", "@posix_memalign",
+            "@mmap", "@sigaction", "@sigaltstack", "@environ", "@getauxval", "@pthread_",
+            "@__errno_location", "@_setjmp", "@_longjmp", "@snprintf", "@write(", "@putchar",
+            "@strlen", "@dup2", "@getenv",
+        ] {
+            assert !ir.contains(forbidden)
+        }
+
+        // Every RT_SIGS row is either defined by the bare runtime or is a known hosted-only symbol.
+        let hosted_only: Set<str> = Set.new()
+        for sym in [
+            "%ArenaDropNode", "@.arg_err_fmt", "@.arg_cnt_msg", "@.arg_parse_msg",
+            "@.str_true", "@.str_false", "@.str_nl", "@.chk_miss_fmt", "@.chk_prop_fmt",
+            "@.chk_v_u64", "@.chk_v_i64", "@.chk_v_e8", "@.chk_v_e16", "@.chk_v_nan",
+            "@.chk_v_inf", "@.chk_v_ninf", "@.chk_v_z", "@.chk_v_nz", "@.chk_opaque",
+            "@__blood_argc", "@__blood_argv", "@__blood_environ", "@__blood_steps_left",
+            "@__blood_heap_allocs", "@__blood_heap_bytes", "@__blood_heap_deadline",
+            "@__blood_buffer_copies", "@__blood_copy_deadline", "@__blood_arena_base",
+            "@__blood_arena_wm", "@__blood_arena_cap", "@__blood_arena_drops",
+            "@__blood_dead_head", "@__blood_draining", "@__blood_active_scope",
+            "@__blood_export_err", "@__blood_export_jmp", "@__blood_export_empty",
+            "@__blood_trap_code", "@__blood_rt_state_get", "@__blood_rt_state_set",
+            "@__blood_cell_alloc", "@__blood_cell_free", "@__blood_cell_drop",
+            "@__blood_schedule_drop", "@__blood_schedule_clone", "@__blood_arena_link_drop",
+            "@__blood_arena_restore", "@__blood_arena_scratch_reset", "@__blood_arena_foreign_exit",
+            "@__blood_arena_thread_attach", "@__blood_export_enter", "@__blood_export_leave",
+            "@__blood_export_unwind", "@__blood_export_unwind_frame", "@__blood_trap_guard_reset",
+            "@__blood_dev_check", "@__blood_rt_write_err", "@__blood_rt_write_err_escaped",
+            "@blood_rt_run_job", "@.fail_head", "@__blood_test_skip_hook",
+            "@__blood_ctx_restore_head", "@__blood_stack_cap_head", "@__blood_in_trap",
+        ] {
+            hosted_only.insert(sym.clone())
+        }
+        for row in RT_SIGS {
+            let defined = ir.contains("${row.sym} = ") || ir.contains("${row.sym}(")
+            assert defined || hosted_only.contains(row.sym)
+        }
+    }
+}
+
+test "bare x86-64 emits direct fastcc @export wrappers with no setjmp or TLS while Linux keeps frames" {
+    assert !cdylib_firewall(.Library, .X86_64None)
+    assert !thread_exit_hook(.Library, .X86_64None)
+    assert !thread_exit_hook(.Program, .X86_64None)
+    assert cdylib_firewall(.Library, .X86_64Linux)
+    assert thread_exit_hook(.Library, .X86_64Linux)
+
+    let m = empty_module()
+    m.refs = [tcallee(1)]
+    m.types = [BirTypeNode.Unit, ty_scalar(BirScalar.U64)]
+    // Non-leaf body (checked arithmetic + Full/FrameOnly need) so hosted Linux emits a framed firewall wrapper.
+    let f = bare_test_fn([1, 1], [BirBlock {
+        id: 0, label: "entry",
+        insts: [
+            ir_probe_const(0, BirLiteral.Scalar { scalar: BirScalar.U64, bits: 7 }),
+            ir_probe_inst(BirOp.Call { dst: 1, callee: 1, args: [] }),
+        ],
+        term: BirTerminator.Return { value: 1, origin: Option.None },
+        loop_origin: Option.None,
+    }], Option.None)
+    f.return_type = 1
+    f.export_name = Option.Some("bare_entry")
+    f.params = [BirParam { name: "x", ty: 1, slot: 0, convention: .Read }]
+    f.slots = [BirSlot { id: 0, name: "x", ty: 1, kind: BirSlotKind.ParamValue }]
+    m.functions = [BirFunctionEntry { def: 0, function: f.clone() }]
+
+    for need in [ExportFrameNeed.Full, ExportFrameNeed.FrameOnly] {
+        let e_bare = Emit { memo: emit_memo(m), md: module_metadata(false), traps: trap_table(), glue: [], flags: unit_flags(), bounds: BoundsPolicy.Checked }
+        begin_tracking(mut e_bare.memo, .X86_64None)
+        let abi_bare = for_function(m, mut e_bare.memo.abi, f)
+        let ir_bare = emit_export_wrapper_frame_at(m, mut e_bare, .X86_64None, f, abi_bare, "@f_inner", "u", "bare_entry", .Off, [], .Library, need, false)?
+        assert ir_bare.contains("define ccc i64 @bare_entry(")
+        assert ir_bare.contains("call fastcc i64 @f_inner(")
+        assert !ir_bare.contains("setjmp")
+        assert !ir_bare.contains("@__blood_export_")
+        assert !ir_bare.contains("@__blood_trap_guard_reset")
+        assert !ir_bare.contains("threadlocal")
+    }
+
+    // Hosted Linux control keeps the framed firewall wrapper.
+    let e_linux = Emit { memo: emit_memo(m), md: module_metadata(false), traps: trap_table(), glue: [], flags: unit_flags(), bounds: BoundsPolicy.Checked }
+    begin_tracking(mut e_linux.memo, .X86_64Linux)
+    let abi_linux = for_function(m, mut e_linux.memo.abi, f)
+    let ir_linux = emit_export_wrapper_frame_at(m, mut e_linux, .X86_64Linux, f, abi_linux, "@f_inner", "u", "linux_entry", .Off, [], .Library, .Full, false)?
+    assert ir_linux.contains("_setjmp")
+    assert ir_linux.contains("@__blood_export_enter")
+}
+
+test "bare x86-64 fails closed with exact diagnostics on hosted ops, budgets, trampolines, and TLS/malloc IR" {
+    let m = empty_module()
+    m.types = [BirTypeNode.Unit, ty_scalar(BirScalar.U64)]
+    let f = bare_test_fn([0, 1], [], Option.None)
+    let memo_init = emit_memo(m)
+    let fl = RcFlags { needs_zero: false, borrowed: false }
+    let c = FnCtx {
+        f: f.clone(),
+        target: .X86_64None,
+        abi: for_function(m, mut memo_init.abi, f),
+        ownership: FnOwnership { slots: [], regs: [fl, fl], blocks: [] },
+        strings: static_strings(),
+    }
+
+    let op_cases: Vec<(BirOp, str)> = [
+        (BirOp.RtAlloc { dst: 1, size: 1 }, "default heap allocator"),
+        (BirOp.RtFree { addr: 1 }, "default heap allocator"),
+        (BirOp.RtStateGet { dst: 1, slot: 1 }, "hosted TLS state runtime"),
+        (BirOp.RtStateSet { slot: 1, val: 1 }, "hosted TLS state runtime"),
+        (BirOp.RtCellAddr { dst: 1, ty: 1, cell: .Root }, "hosted runtime singleton storage"),
+        (BirOp.RtCellAddr { dst: 1, ty: 1, cell: .Tls }, "hosted runtime singleton storage"),
+        (BirOp.CurrentTid { dst: 1 }, "hosted TLS thread id"),
+        (BirOp.ArenaSave { dst: 1 }, "hosted TLS arena runtime"),
+        (BirOp.ArenaRestore { watermark: 1 }, "hosted TLS arena runtime"),
+        (BirOp.ArenaAllocSlice { dst: 1, elem_ty: 1, len: 1, init: 1 }, "hosted TLS arena runtime"),
+        (BirOp.PerfCounter { dst: 1, counter: .HeapAllocs }, "hosted TLS performance counters"),
+        (BirOp.PerfCounter { dst: 1, counter: .HeapBytes }, "hosted TLS performance counters"),
+        (BirOp.PerfCounter { dst: 1, counter: .BufferCopies }, "hosted TLS performance counters"),
+        (BirOp.UnwindBegin { dst: 1 }, "hosted TLS unwind/defer runtime"),
+        (BirOp.UnwindEnd { prev: 1 }, "hosted TLS unwind/defer runtime"),
+        (BirOp.InterruptTake { dst: 1 }, "hosted TLS interruption runtime"),
+        (BirOp.TestCheck { site: 0, ok: 1 }, "hosted test assertion runtime"),
+    ]
+    for (op, needle) in op_cases {
+        let e = Emit { memo: emit_memo(m), md: module_metadata(false), traps: trap_table(), glue: [], flags: unit_flags(), bounds: BoundsPolicy.Checked }
+        let fe = FnEmitter { frame: ValueFrame { slots: [], regs: ["%r_0", "%r_1"], next: 0 }, key: tsym(1), traps: trap_table(), glue: [], states: [], moved: [], at: Option.None }
+        let msg = try { push_core_op(mut e, mut fe, c, check_scan(), m, op)?; "" } catch { BodyGap { reason } => reason }
+        assert msg == "target 'x86_64-unknown-none' has no ${needle}"
+    }
+
+    // Real end-to-end function emission refuses `@budget(max_steps: ...)` on bare targets.
+    let bm = unit_empty_module()
+    bm.types = [BirTypeNode.Unit, BirTypeNode.Scalar { scalar: BirScalar.U64 }]
+    bm.refs = [tcallee(0xba7e)]
+    bm.names = [BirName { def: 0, name: "demo.budgeted" }]
+    let bf = ir_probe_fn(0, [], [], 1, [1], [ir_probe_const(0, BirLiteral.Scalar { scalar: BirScalar.U64, bits: 1 })], 0)
+    bf.budget = Option.Some(BirBudget { max_buffer_copies: Option.None, max_heap_allocs: Option.None, max_steps: Option.Some(100u64) })
+    bm.functions = [BirFunctionEntry { def: 0, function: bf }]
+    let bwire = BirWire { target: "x86_64-unknown-none", entry_abi: EntryAbi.Library, arena_capacity_bytes: 0, unchecked_bounds: false, module: bm, library: Option.None }
+    let budget_err = try { emit_fn_unit(fixture_unit_input(bwire, 0, StepCount.Own { limit: 100u64 }, false)?)?; "" } catch { BodyGap { reason } => reason, Malformed { .. } => "malformed" }
+    assert budget_err == "target 'x86_64-unknown-none' has no hosted TLS runtime (referenced @__blood_steps_left)"
+
+    // Post-emit structural guard catches canonical TLS globals, threadlocal intrinsics, and malloc/free calls.
+    let site_err = try { bare_check_emitted_ir(.X86_64None, [], [global_row("@__blood_trap_code", "", false)], "")?; "" } catch { BodyGap { reason } => reason }
+    assert site_err == "target 'x86_64-unknown-none' has no hosted TLS runtime (referenced @__blood_trap_code)"
+    let intr_err = try { bare_check_emitted_ir(.X86_64None, [], [], "  %p = call ptr @llvm.threadlocal.address.p0(ptr @x)\n")?; "" } catch { BodyGap { reason } => reason }
+    assert intr_err == "target 'x86_64-unknown-none' has no hosted TLS runtime (emitted @llvm.threadlocal.address.p0)"
+    let alloc_err = try { bare_check_emitted_ir(.X86_64None, [], [], "  %p = call noalias ptr @malloc(i64 16)\n")?; "" } catch { BodyGap { reason } => reason }
+    assert alloc_err == "target 'x86_64-unknown-none' has no default heap allocator (emitted @malloc/@free)"
+
+    // C callback trampolines fail closed on bare targets with guidance to use @c_fn(..., signal_safe: true).
+    let cb = CCallback { params: [], ret: CRet.Void, target: Option.None, captures: 0 }
+    let rows: Vec<EmitRow> = []
+    let memo_cb = emit_memo(m)
+    let traps_cb = trap_table()
+    let cb_err = try { trampoline_for(mut rows, m, mut memo_cb, mut traps_cb, .X86_64None, unit_flags(), 0, cb, .Library, false)?; "" } catch { BodyGap { reason } => reason }
+    assert cb_err == "target 'x86_64-unknown-none' does not support C callback trampolines (requires hosted TLS continuation state); use @c_fn(..., signal_safe: true)"
+}

@@ -93,7 +93,7 @@ test "TargetSpec covers all 21 distinct targets with zero-alloc projections and 
     assert bare.profile().os == .Bare
     assert bare.profile().os_tag() == 4u8
     assert bare.profile().is_bare()
-    assert !bare.profile().is_freestanding()
+    assert bare.profile().is_freestanding()
     assert bare.profile().errno is .None
     assert bare.profile().errno_fn_name() is .None
     assert bare.profile().blame_section == .Omitted
