@@ -89,7 +89,11 @@ test "select_clang_driver ClangPinMode.Pinned requires exact scoped LLVM_VERSION
         ClangCandidate { path: "/usr/bin/clang", source: ClangSource.HostPath, banner: "clang version 18.1.3" },
         ClangCandidate { path: "/cache/llvm-23.1.7/bin/clang", source: ClangSource.ScopedCache, banner: "clang version 23.1.7" },
     ]
-    assert select_clang_driver(wrong_cache.view_of(), false, .Pinned).is_err()
+    let wrong_msg: str = match select_clang_driver(wrong_cache.view_of(), false, .Pinned) {
+        .Ok(_) => "",
+        .Err(e) => e,
+    }
+    assert wrong_msg.contains("Clang 23.1.7") && wrong_msg.contains("pinned Clang 23.1.8")
 
     let pinned_hit: Vec<ClangCandidate> = [
         ClangCandidate { path: "/usr/bin/clang", source: ClangSource.HostPath, banner: "clang version 18.1.3" },
@@ -102,6 +106,13 @@ test "select_clang_driver ClangPinMode.Pinned requires exact scoped LLVM_VERSION
         ClangCandidate { path: "/cache/llvm-23.1.8/bin/clang", source: ClangSource.ScopedCache, banner: "clang version 23.1.8" },
     ]
     assert select_clang_driver(explicit_override.view_of(), false, .Pinned) == .Ok("/custom/clang")
+
+    let broken_explicit: Vec<ClangCandidate> = [
+        ClangCandidate { path: "/custom/clang", source: ClangSource.ExplicitEnv, banner: "clang version 23.1.5" },
+        ClangCandidate { path: "/cache/llvm-23.1.8/bin/clang", source: ClangSource.ScopedCache, banner: "clang version 23.1.8" },
+    ]
+    assert select_clang_driver(broken_explicit.view_of(), false, .Pinned).is_err()
+    assert select_clang_driver(broken_explicit.view_of(), true, .Pinned) == .Ok("/custom/clang")
 }
 
 /// @mara verifies REQ-FORK-TOOLCHAIN

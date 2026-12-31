@@ -172,12 +172,19 @@ pub fn select_clang_driver(candidates: [ClangCandidate], allow_broken: bool, pin
         }
     }
     if pin_mode is .Pinned {
+        let wrong_cache: Option<str> = .None
         for cand in candidates {
             if !(cand.source == ClangSource.ScopedCache) { continue }
             let .Some(ver) = parse_clang_version(cand.banner) else { continue }
             if is_pinned_llvm_version(ver) {
                 return .Ok(cand.path.clone())
             }
+            if wrong_cache is .None {
+                wrong_cache = .Some("${cand.path} (Clang ${ver.major}.${ver.minor}.${ver.patch})")
+            }
+        }
+        if wrong_cache is .Some(desc) {
+            return .Err("cached scoped Clang at ${desc} does not match pinned Clang ${LLVM_VERSION}; run `dev setup`")
         }
         return .Err("pinned scoped Clang ${LLVM_VERSION} driver not found in cache; run `dev setup`")
     }
@@ -500,11 +507,9 @@ priv fn resolve_safe_clang(cache_root: str) -> Result<str, str> needs { std.sys.
             cands.push(ClangCandidate { path: scoped, source: ClangSource.ScopedCache, banner })
         }
     }
-    if pin_mode is .Auto {
-        if std.sys.which("clang", std.sys.WhichMode.AllowScripts) is .Some(host_cc) {
-            if probe_clang(host_cc) is .Some(banner) {
-                cands.push(ClangCandidate { path: host_cc, source: ClangSource.HostPath, banner })
-            }
+    if std.sys.which("clang", std.sys.WhichMode.AllowScripts) is .Some(host_cc) {
+        if probe_clang(host_cc) is .Some(banner) {
+            cands.push(ClangCandidate { path: host_cc, source: ClangSource.HostPath, banner })
         }
     }
     select_clang_driver(cands.view_of(), allow_broken, pin_mode)
