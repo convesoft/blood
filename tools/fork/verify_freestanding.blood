@@ -30,9 +30,10 @@ priv fn is_token_sep(b: u8) -> bool {
     b == ' ' || b == '\t' || b == ',' || b == '(' || b == ')' || b == '+' || b == '-' || b == '*'
 }
 
-/// True when `line` accesses memory at a negative displacement below `%rsp` (SysV red-zone).
+/// True when `line` accesses memory at a negative displacement below `%rsp` (SysV red-zone),
+/// covering both plain `-0x18(%rsp)` and indexed `-0x48(%rsp,%rax,8)` addressing modes.
 pub fn line_has_redzone_access(line: str) -> bool {
-    let needle: str = "(%rsp)"
+    let needle: str = "(%rsp"
     let pos: u64 = 0u64
     while pos < line.len() {
         let found: u64 = try {
@@ -41,7 +42,8 @@ pub fn line_has_redzone_access(line: str) -> bool {
             NotFound {} => return false,
         }
         let abs_pos: u64 = pos + found
-        if abs_pos >= 2u64 {
+        let after: u64 = abs_pos + needle.len()
+        if abs_pos >= 2u64 && after < line.len() && (line.byte(after) == ')' || line.byte(after) == ',') {
             let k: u64 = abs_pos
             let saw_digit: bool = false
             while k > 0u64 && is_hex_digit(line.byte(k - 1u64)) {
@@ -55,7 +57,7 @@ pub fn line_has_redzone_access(line: str) -> bool {
                 return true
             }
         }
-        pos = abs_pos + needle.len()
+        pos = after
     }
     false
 }
@@ -107,11 +109,9 @@ priv fn extract_mnemonic(insn_text: str) -> str {
 
 priv fn mnemonic_is_forbidden_fp_state(m: str) -> bool {
     if m.len() == 0u64 { return false }
-    if m.starts_with("f") { return true }
+    if m.starts_with("f") || m.starts_with("xsave") || m.starts_with("xrstor") { return true }
     m == "vzeroupper" || m == "vzeroall" || m == "ldmxcsr" || m == "stmxcsr"
         || m == "vldmxcsr" || m == "vstmxcsr" || m == "emms" || m == "wait"
-        || m == "xsave" || m == "xsave64" || m == "xsaveopt" || m == "xsavec" || m == "xsaves"
-        || m == "xrstor" || m == "xrstor64" || m == "xrstors"
         || m == "xgetbv" || m == "xsetbv" || m == "cpuid"
 }
 
@@ -121,7 +121,7 @@ priv fn mnemonic_is_forbidden_tls(m: str) -> bool {
 }
 
 priv fn mnemonic_is_forbidden_host_misc(m: str) -> bool {
-    m == "syscall" || m == "sysret" || m == "sysretq" || m == "(bad)"
+    m == "syscall" || m == "sysenter" || m.starts_with("sysret") || m == "(bad)"
 }
 
 /// Audits `objdump -d --no-show-raw-insn` output against kernel-safe x86-64 ISA and red-zone rules
@@ -224,17 +224,85 @@ pub fn audit_archive_undef_symbols(nm_u: str, nm_defined: str, external_allowed:
     audit_undef_symbols(nm_u, allowed.view_of())
 }
 
-/// Checks LLVM IR emitted for `x86_64-unknown-none` for `noredzone`, general-regs-only features,
-/// and absence of stack probes, TLS, and host constructors.
+/// Extracts only the objdump disassembly lines belonging to functions whose symbol name contains `needle`.
+pub fn extract_disasm_for_symbol_substr(disasm: str, needle: str) -> str {
+    let out: str = ""
+    let active: bool = false
+    for raw_line in disasm.split("\n") {
+        let trimmed: str = std.text.trim(raw_line)
+        if trimmed.ends_with(">:") {
+            active = trimmed.contains(needle)
+        } else if trimmed.len() == 0u64 || trimmed.starts_with("Disassembly of section ") {
+            active = false
+        } else if active {
+            out.push(raw_line)
+            out.push("\n")
+        }
+    }
+    out
+}
+
+priv fn extract_define_attr_group(line: str) -> Option<str> {
+    let brace: u64 = try {
+        std.text.find(line, "{")?
+    } catch {
+        NotFound {} => line.len(),
+    }
+    let head: str = std.text.trim(line[0u64..brace])
+    for tok in head.split(" ") {
+        let t: str = std.text.trim(tok)
+        if t.len() >= 2u64 && t.byte(0u64) == '#' && is_ascii_digit(t.byte(1u64)) {
+            return .Some(t)
+        }
+    }
+    .None
+}
+
+/// Checks LLVM IR emitted for `x86_64-unknown-none` per function attribute group for `noredzone`,
+/// general-regs-only features, and absence of stack probes, TLS, host constructors, and stdio calls.
 /// @mara verifies REQ-FREESTANDING-ISA-ABI
 /// @mara verifies REQ-FREESTANDING-NO-HOST-RT
 pub fn audit_bare_ir(ir: str) -> Vec<str> {
     let errs: Vec<str> = []
-    if ir.contains("\ndefine ") || ir.starts_with("define ") {
-        if !ir.contains("noredzone") { errs.push("missing noredzone attribute") }
-        if !ir.contains("\"target-features\"=\"-x87,-mmx,-sse\"") { errs.push("missing general-regs-only target-features") }
+    let used_groups: Vec<str> = []
+    for raw in ir.split("\n") {
+        let line: str = std.text.trim(raw)
+        if line.starts_with("define ") {
+            match extract_define_attr_group(line) {
+                .Some(grp) => if !used_groups.contains(grp) { used_groups.push(grp) },
+                .None => errs.push("bare define missing attribute group: ${line}"),
+            }
+        }
     }
-    for forbid in ["probe-stack", "thread_local", "@llvm.threadlocal.address.p0", "@llvm.global_ctors"] {
+    let checked_groups: Vec<str> = []
+    for raw in ir.split("\n") {
+        let line: str = std.text.trim(raw)
+        if !line.starts_with("attributes #") { continue }
+        let rest: str = line[11u64..line.len()].clone()
+        let sp: u64 = try {
+            std.text.find(rest, " ")?
+        } catch {
+            NotFound {} => rest.len(),
+        }
+        let grp: str = rest[0u64..sp].clone()
+        if !used_groups.contains(grp) { continue }
+        if !checked_groups.contains(grp) { checked_groups.push(grp.clone()) }
+        if !line.contains("noredzone") {
+            errs.push("attribute group ${grp} missing noredzone")
+        }
+        if !line.contains("noreturn") && !line.contains("\"target-features\"=\"-x87,-mmx,-sse\"") {
+            errs.push("attribute group ${grp} missing general-regs-only target-features")
+        }
+    }
+    for grp in used_groups {
+        if !checked_groups.contains(grp) {
+            errs.push("referenced attribute group ${grp} not defined in shard")
+        }
+    }
+    for forbid in [
+        "probe-stack", "thread_local", "@llvm.threadlocal.address.p0", "@llvm.global_ctors",
+        "call i32 @fflush(", "call i32 @printf(", "call i32 @dup2(",
+    ] {
         if ir.contains(forbid) {
             errs.push("forbidden bare IR token: ${forbid}")
         }
@@ -338,6 +406,9 @@ priv fn audit_elf_disasm(label: str, path: str) -> Result<DisasmAudit, str> need
 
 priv fn require_clean_disasm(label: str, path: str) -> Result<DisasmAudit, str> needs { std.sys.Process } {
     let a: DisasmAudit = audit_elf_disasm(label, path)?
+    if a.instructions == 0u64 {
+        return .Err("${label} disassembly parsed zero instructions")
+    }
     if !a.is_clean() {
         let detail: str = a.first_violation ?? "<unknown>"
         return .Err("${label} disassembly violation (redzone=${a.redzone} vector_fp=${a.vector_fp_cpuid} tls=${a.tls_segment} misc=${a.syscall_bad_chk}): ${detail}")
@@ -441,9 +512,12 @@ pub fn ir_probe() { let _ = std.os.target_os() }
     }
     if checked_shards == 0u64 { return .Err("emit-ir produced zero .ll shards") }
 
-    // Negative controls: hosted link kinds, --lto, and --rt-prefix are refused on bare.
+    // Negative controls: hosted link kinds (exe, dylib, cdylib), --lto, and --rt-prefix are refused on bare.
     let _ = must_fail("bare --emit exe refused", run_blood_bare(ctx, [
         "build", "--target", "x86_64-unknown-none", "--emit", "exe", "--db", "${scratch}/db_tgt", "tgtpkg.ir_probe", "-o", "${scratch}/bad_exe",
+    ], pkg)?, "staticlib")?
+    let _ = must_fail("bare --emit dylib refused", run_blood_bare(ctx, [
+        "build", "--target", "none-x64", "--emit", "dylib", "--db", "${scratch}/db_tgt", "tgtpkg", "-o", "${scratch}/bad_dylib.so",
     ], pkg)?, "staticlib")?
     let _ = must_fail("bare --emit cdylib refused", run_blood_bare(ctx, [
         "build", "--target", "none-x64", "--emit", "cdylib", "--db", "${scratch}/db_tgt", "tgtpkg", "-o", "${scratch}/bad.so",
@@ -915,19 +989,27 @@ int main(void) {
     ], "")?)?
     let _ = must_ok("run SysV64 ABI roundtrip", run_capture("${scratch}/isa_run", [], "")?)?
 
-    // Negative control: the exact same Blood source compiled for hosted x86_64-unknown-linux-gnu
-    // MUST trigger both our red-zone and SIMD/vector detectors.
+    // Negative control: audit the exact fixture functions (`leaf_redzone` and `simd_pressure`,
+    // excluding hosted runtime members) compiled for hosted x86_64-unknown-linux-gnu and prove
+    // they trigger both our red-zone and SIMD/vector detectors.
     let host_a: str = "${scratch}/libisa_linux.a"
     let _ = must_ok("build isapkg linux control", run_blood_bare(ctx, [
         "build", "--target", "x86_64-unknown-linux-gnu", "--emit", "staticlib",
         "--db", "${scratch}/db_isa_host", "isapkg", "-o", host_a.clone(),
     ], pkg)?)?
-    let host_audit: DisasmAudit = audit_elf_disasm("isapkg linux control", host_a)?
-    if host_audit.redzone == 0u64 || host_audit.vector_fp_cpuid == 0u64 {
-        return .Err("negative control failed: hosted Linux control did not trigger detectors (redzone=${host_audit.redzone}, vector_fp=${host_audit.vector_fp_cpuid})")
+    let host_dis: str = must_ok("objdump isapkg linux control", run_capture("objdump", ["-d", "--no-show-raw-insn", host_a.clone()], "")?)?
+    let leaf_host: DisasmAudit = audit_disassembly(extract_disasm_for_symbol_substr(host_dis, "leaf_redzone"))
+    let simd_host: DisasmAudit = audit_disassembly(extract_disasm_for_symbol_substr(host_dis, "simd_pressure"))
+    let fixture_rz: u64 = leaf_host.redzone + simd_host.redzone
+    let fixture_vec: u64 = leaf_host.vector_fp_cpuid + simd_host.vector_fp_cpuid
+    if leaf_host.instructions == 0u64 || simd_host.instructions == 0u64 {
+        return .Err("negative control failed: could not locate leaf_redzone/simd_pressure in Linux archive")
+    }
+    if fixture_rz == 0u64 || fixture_vec == 0u64 {
+        return .Err("negative control failed: hosted Linux fixture functions did not trigger detectors (redzone=${fixture_rz}, vector_fp=${fixture_vec})")
     }
 
-    std.sys.Stdio.eprintln("verify freestanding: [PASS] ISA/ABI + red-zone (bare rel=${rel_audit.instructions} insns / dev=${dev_audit.instructions} insns clean; Linux neg-ctrl caught redzone=${host_audit.redzone}, vector_fp=${host_audit.vector_fp_cpuid})")
+    std.sys.Stdio.eprintln("verify freestanding: [PASS] ISA/ABI + red-zone (bare rel=${rel_audit.instructions} insns / dev=${dev_audit.instructions} insns clean; Linux fixture neg-ctrl caught redzone=${fixture_rz}, vector_fp=${fixture_vec})")
     .Ok(true)
 }
 
@@ -1064,14 +1146,14 @@ int main(void) {
     ], "")?)?
     let _ = must_ok("run 6 SIGILL traps + typed fails", run_capture("${scratch}/trap_driver", [], "")?)?
 
-    // Fail-closed negative controls: heap Vec<u64> and @budget(max_steps: 10) must be rejected on bare.
+    // Fail-closed negative controls: heap Vec<u64>, @budget(max_steps: 10), and C errno must be rejected on bare.
     let heap_pkg: str = "${scratch}/heappkg"
     let _ = mkdir_strict("${heap_pkg}/src")?
     let _ = write_file_strict("${heap_pkg}/package.blood", "Package {\n    name: \"heappkg\"\n    src: \"src\"\n    ffi: Ffi { symbols: [\"use_heap\"] }\n}\n")?
     let _ = write_file_strict("${heap_pkg}/src/lib.blood", "namespace heappkg;\n@export(\"use_heap\") pub fn use_heap(x: u64) -> u64 { let v: Vec<u64> = [x]; v[0] }\n")?
     let _ = must_fail("bare Vec<u64> fails closed", run_blood_bare(ctx, [
         "build", "--target", "x86_64-unknown-none", "--emit", "staticlib", "--db", "${scratch}/db_heap", "heappkg", "-o", "${scratch}/libheap.a",
-    ], heap_pkg)?, "")?
+    ], heap_pkg)?, "requires unavailable runtime helper")?
 
     let bud_pkg: str = "${scratch}/budpkg"
     let _ = mkdir_strict("${bud_pkg}/src")?
@@ -1081,7 +1163,26 @@ int main(void) {
         "build", "--target", "x86_64-unknown-none", "--emit", "staticlib", "--db", "${scratch}/db_bud", "budpkg", "-o", "${scratch}/libbud.a",
     ], bud_pkg)?, "no hosted TLS runtime")?
 
-    std.sys.Stdio.eprintln("verify freestanding: [PASS] 6 SIGILL traps, typed fails, standalone link, and bare heap/TLS negative controls")
+    let errno_pkg: str = "${scratch}/errnopkg"
+    let _ = mkdir_strict("${errno_pkg}/src")?
+    let _ = write_file_strict("${errno_pkg}/package.blood", "Package {\n    name: \"errnopkg\"\n    src: \"src\"\n    ffi: Ffi { symbols: [\"c_need_errno\", \"use_errno\"] }\n}\n")?
+    let _ = write_file_strict("${errno_pkg}/src/lib.blood", """
+namespace errnopkg;
+extern service BadErrno {
+    fn probe() -> i32 = "c_need_errno" fails { std.os.Errno }
+}
+@export("use_errno")
+pub fn use_errno() -> i32 {
+    provide { BadErrno } {
+        try { BadErrno.probe()? } catch { std.os.Errno { .. } => -1i32 }
+    }
+}
+""")?
+    let _ = must_fail("bare C errno fails closed", run_blood_bare(ctx, [
+        "build", "--target", "x86_64-unknown-none", "--emit", "staticlib", "--db", "${scratch}/db_errno", "errnopkg", "-o", "${scratch}/liberrno.a",
+    ], errno_pkg)?, "errno")?
+
+    std.sys.Stdio.eprintln("verify freestanding: [PASS] 6 SIGILL traps, typed fails, standalone link, and bare heap/TLS/errno negative controls")
     .Ok(true)
 }
 

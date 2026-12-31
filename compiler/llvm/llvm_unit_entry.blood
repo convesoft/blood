@@ -849,7 +849,9 @@ priv fn push_entry_arena_lazy(mut out: str, pal: u64) {
 }
 
 priv fn push_entry_main_tail(mut out: str, ec: str, arena: EntryArena, arena_sym: Option<UnitSym>, buf_flush: Option<UnitSym>, test_done: EntryTestDone, target: LlvmTarget) {
-    out.push("  %fl = call i32 @fflush(ptr null)\n")
+    if !target_is_bare(target) {
+        out.push("  %fl = call i32 @fflush(ptr null)\n")
+    }
     if arena is EntryArena.Used {
         let pal = ptr_bytes(target_ptr_width(target))
         let free_ir: str = arena_block_free_ir("%ab_exit", target)
@@ -1003,11 +1005,10 @@ priv fn push_entry_prop_loop(mut out: str, dispatch_sym: UnitSym, prt: EntryProp
 /// The program or test-batch `main`. MSVC's startup hands `main` the environment block and
 /// there is no `environ` symbol to inherit, so on Windows the entry stores `%envp` in
 /// `@__blood_environ` itself: that store is the only thing `std.rt.env_at` reads.
-priv fn entry_emit_main(spec: EntryIrSpec, target: LlvmTarget, buf_flush: Option<UnitSym>, test_done: EntryTestDone, mut traps: TrapSiteTable) -> str fails { BodyGap } {
+priv fn entry_emit_main(spec: EntryIrSpec, target: LlvmTarget, eff_arena: EntryArena, buf_flush: Option<UnitSym>, test_done: EntryTestDone, mut traps: TrapSiteTable) -> str fails { BodyGap } {
     let win = target_is_windows(target)
     let wasm = target_is_wasm(target)
     let bare = target_is_bare(target)
-    let eff_arena: EntryArena = if bare { EntryArena.Off } else { spec.arena }
     let out: str = "define i32 @main(i32 %argc, ptr %argv, ptr %envp) #0 {\nentry:\n"
     let frame_bytes: u64 = 0u64
     let frame_align: u64 = 16u64
@@ -1237,7 +1238,11 @@ priv fn emit_entry_ir_direct(spec: EntryIrSpec) -> UnitEmission fails { BodyGap 
         Option.None => fail BodyGap { reason: "target" }
         Option.Some(value) => value
     }
-    let strip_blame = spec.strip_blame || target_is_bare(target)
+    let bare = target_is_bare(target)
+    if bare && (spec.kind is EntryIrKind.Program { ret: EntryProgramRet.Fallible { .. }, .. } || spec.kind is EntryIrKind.TestBatch { .. }) {
+        fail BodyGap { reason: "target '${spec.target}' cannot emit hosted fallible or test-batch program entry" }
+    }
+    let strip_blame = spec.strip_blame || bare
     let traps = trap_table()
     traps.strip_blame = strip_blame
     let names: str = ""
@@ -1250,11 +1255,10 @@ priv fn emit_entry_ir_direct(spec: EntryIrSpec) -> UnitEmission fails { BodyGap 
             text
         }
     }
-    let bare = target_is_bare(target)
     let eff_arena: EntryArena = if bare { EntryArena.Off } else { spec.arena }
     let buf_flush = if target_is_wasm(target) || bare { Option<UnitSym>.None } else { spec.buf_flush_sym }
     let test_done = entry_test_done(spec.kind, target)
-    let main_ir = entry_emit_main(spec, target, buf_flush, test_done, mut traps)?
+    let main_ir = entry_emit_main(spec, target, eff_arena, buf_flush, test_done, mut traps)?
     let meta = match spec.kind {
         EntryIrKind.Program { ret: EntryProgramRet.Fallible { support }, .. } => support.meta.clone()
         _ => emit_meta()
