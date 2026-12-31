@@ -9438,3 +9438,60 @@ test "a bare x86_64 target stays on clang, takes the x86-64 baseline, and keys o
         assert !blood.Hash.of_def(emit_obj_key(bare, "same-ir")).eq(blood.Hash.of_def(emit_obj_key(linux, "same-ir")))
     }
 }
+
+/// Bare x86-64 C compiles carry the freestanding kernel-safe flags on hosted and retargeted
+/// identities, while Linux keeps its ordinary flags and the bare flags stay out of its argv.
+test "a bare x86-64 C identity carries freestanding kernel-safe flags and retargets without them" {
+    for purpose in [blood.drive_core.EmitPurpose.Dev, blood.drive_core.EmitPurpose.Release] {
+        let flags = emit_cc_flags_for_cpu(purpose, "x86_64-unknown-none", "", blood.drive_core.LtoMode.Off)
+        for need in ["-ffreestanding", "-mno-red-zone", "-mgeneral-regs-only", "-fno-stack-protector", "-march=x86-64"] {
+            assert flags.contains(need)
+        }
+    }
+
+    let bare_flags = emit_cc_flags_for_cpu(blood.drive_core.EmitPurpose.Release, "x86_64-unknown-none", "", blood.drive_core.LtoMode.Off)
+    let linux_flags = emit_cc_flags_for_cpu(blood.drive_core.EmitPurpose.Release, "x86_64-unknown-linux-gnu", "", blood.drive_core.LtoMode.Off)
+    assert linux_flags.contains("-march=x86-64-v3")
+    for forbid in ["-ffreestanding", "-mno-red-zone", "-mgeneral-regs-only", "-fno-stack-protector"] {
+        assert !linux_flags.contains(forbid)
+    }
+
+    let bare_cc = CcIdentity { version: "clang 23", target: "x86_64-unknown-none", flags: bare_flags }
+    let attrs = emit_target_cpu_attrs(bare_cc)
+    assert attrs.cpu == "x86-64"
+    assert attrs.features == "-x87,-mmx,-sse"
+
+    let linux_cc = CcIdentity { version: "clang 23", target: "x86_64-unknown-linux-gnu", flags: linux_flags }
+    let retargeted_bare = cc_identity_for_target(linux_cc, blood.drive_core.NONE_X64)
+    assert retargeted_bare.target == "x86_64-unknown-none"
+    for need in ["-ffreestanding", "-mno-red-zone", "-mgeneral-regs-only", "-fno-stack-protector"] {
+        assert retargeted_bare.flags.contains(need)
+    }
+    let retargeted_linux = cc_identity_for_target(bare_cc, blood.drive_core.LINUX_X64)
+    assert retargeted_linux.target == "x86_64-unknown-linux-gnu"
+    for forbid in ["-ffreestanding", "-mno-red-zone", "-mgeneral-regs-only", "-fno-stack-protector"] {
+        assert !retargeted_linux.flags.contains(forbid)
+    }
+
+    let bare_override = emit_cc_flags_for_cpu(blood.drive_core.EmitPurpose.Release, "x86_64-unknown-none", "-mavx2", blood.drive_core.LtoMode.Off)
+    let avx_at = bare_override.index_of("-mavx2") ?? bare_override.len()
+    let gro_at = bare_override.index_of("-mgeneral-regs-only") ?? bare_override.len()
+    assert avx_at < gro_at && gro_at < bare_override.len()
+
+    let planned_default = native_plan_flags(blood.drive_core.EmitPurpose.Release, bare_cc, [])
+    assert planned_default.contains("-fPIC")
+    for seed in ["-ffreestanding", "-mno-red-zone", "-mgeneral-regs-only", "-fno-stack-protector"] {
+        assert planned_default.contains(seed)
+    }
+
+    let planned = native_plan_flags(blood.drive_core.EmitPurpose.Release, bare_cc, ["-mcmodel=kernel", "-fno-pic"])
+    assert !planned.contains("-fPIC")
+    let kernel_at = planned.index_of("-mcmodel=kernel") ?? planned.len()
+    let pic_at = planned.index_of("-fno-pic") ?? planned.len()
+    assert kernel_at < planned.len() && pic_at < planned.len() && kernel_at < pic_at
+    for seed in ["-ffreestanding", "-mno-red-zone", "-mgeneral-regs-only", "-fno-stack-protector"] {
+        let at = planned.index_of(seed) ?? planned.len()
+        assert at < kernel_at
+    }
+    assert planned.contains("-march=x86-64")
+}

@@ -7,7 +7,7 @@
 /// `@blood_rt_preempt_poll()` call (zero writes and zero cross-core invalidations until Clotmon
 /// sets `ST_PREEMPT = 1`).
 ///
-/// Skips `wasm32`, step-counted builds (`fe.steps != Off`), `signal_safe`, `@export` / `@c_fn`
+/// Skips freestanding targets (`wasm32`, `x86_64-unknown-none`), step-counted builds (`fe.steps != Off`), `signal_safe`, `@export` / `@c_fn`
 /// (`export_name is Some`), arena-using functions (`f.uses_arena`), runtime-internal scheduler/sync
 /// functions (`is_runtime_internal`), and every function in `unit_name_is_step_uncounted`.
 ///
@@ -30,6 +30,7 @@ pub const PREEMPT_DEF_ZERO: str = "@blood_preempt_zero = internal constant i64 0
 /// Returns `true` iff `f` may safely emit cooperative preemption safepoints.
 priv fn preempt_fn_eligible(target: LlvmTarget, rt_mode: RtMode, f: BirFunction, fe: FnEmitter, unit_name: str, is_runtime_internal: bool) -> bool {
     (target_ptr_width(target) is PtrWidth.B64)
+        && !target_is_freestanding(target)
         && !(rt_mode is RtMode.Library)
         && (fe.steps is StepCount.Off)
         && !f.signal_safe
@@ -57,8 +58,8 @@ priv fn preempt_register_decls(mut fe: FnEmitter, c: FnCtx) {
 /// Emits the hoisted straight-line entry-block load resolving `TLS_PREEMPT_PTR` (`344`) to a
 /// guaranteed non-null `ptr` (falling back to `@blood_preempt_zero`). Returns `ptr_ssa`.
 priv fn preempt_emit_entry(mut out: str, mut fe: FnEmitter, c: FnCtx) -> str fails { BodyGap } {
-    if !(target_ptr_width(c.target) is PtrWidth.B64) {
-        fail BodyGap { reason: "preemption safepoint emission requires a 64-bit target" }
+    if !(target_ptr_width(c.target) is PtrWidth.B64) || target_is_freestanding(c.target) {
+        fail BodyGap { reason: "preemption safepoint emission requires a hosted 64-bit target" }
     }
     preempt_register_decls(mut fe, c)
     let rc = rt_singleton(RtSingleton.Tls)

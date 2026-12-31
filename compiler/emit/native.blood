@@ -61,8 +61,8 @@ pub struct NativeJob {
 /// `native_opt_flags`, omitting duplicates and skipped when `spec.c_flags` sets `-march=` /
 /// `-mcpu=`) so programmatic `NativeLinkSpec.c_flags` (and any future allowlisted manifest flag)
 /// are not overridden by trailing target defaults. Package manifests (`pkg_link_ok` in
-/// `compiler/drive_core/manifest_parse.blood`) still intentionally reject `-m*` flags as
-/// `ManifestError.UnsafeLink`. Compiled objects land in `objs_dir` under `cc`.
+/// `compiler/drive_core/workspace/manifest/parse.blood`) reject arbitrary `-m*` flags as
+/// `ManifestError.UnsafeLink` outside the explicit freestanding allowlist. Compiled objects land in `objs_dir` under `cc`.
 pub fn NativePlan.for_spec(spec: NativeLinkSpec, objs_dir: str, cc_path: str, cc: CcIdentity, target_flag: str, purpose: blood.drive_core.EmitPurpose) -> NativePlan {
     if spec.units.len() > 0 {
         if spec.c_sources.len() == 0u64 {

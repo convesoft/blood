@@ -1,12 +1,13 @@
 ---
 title: Enforce kernel-safe x86-64 code generation (no red-zone, no implicit SIMD/FP, no TLS)
-status: todo
+status: done
 type: task
 priority: high
 parent: blf-ze54ar
 blocked_by:
   - blf-907xeq
 created_at: 2026-12-30T22:50:26Z
+closed_at: 2026-12-31T11:28:21Z
 ---
 
 ## Motivation and intended outcome
@@ -90,3 +91,33 @@ Non-goals:
 - **Relocation and code model:** Preserve configurability. Evaluate PIC and non-PIC against actual kernel and firmware linking requirements before choosing defaults. Krona currently relies on PIC for UEFI relocation.
 - **Red-zone discipline:** Require explicit verification with negative controls. Bor's current instruction checker (`tools/insn_check.py`) does not detect red-zone accesses; its official 0.0.28 baseline recorded 270 leaf red-zone accesses with kernel interrupts disabled. The freestanding target must eliminate this dependency.
 - **Upstream compatibility:** Minimize divergence, reuse existing compiler abstractions (`compiler/codegen/simd_target.blood`, `compiler/llvm/runtime/sigs.blood`), and preserve a practical path back to official upstream releases.
+
+
+## Implementation & verification summary
+
+- **LLVM IR attributes (`compiler/llvm/runtime/sigs.blood`, `compiler/llvm/llvm_unit/decls.blood`):**
+  - Added `BARE_X86_64_DEFAULT_FEATURES = "-x87,-mmx,-sse"`, `unit_red_zone_attr`, `bare_effective_cpu_attrs`, and `unit_trap_attrs_for`.
+  - Emits `noredzone` on both `attributes #0` and `attributes #1` for `X86_64None`, omits `"probe-stack"="inline-asm"` / `"stack-probe-size"` (keeping compile-time `"warn-stack-size"="16777216"`), and defaults empty bare `TargetCpuAttrs` to `cpu: "x86-64", features: "-x87,-mmx,-sse"`.
+  - Hosted Linux/macOS/Windows/Wasm IR attributes remain byte-for-byte unchanged.
+- **SIMD/crypto/extension gating (`compiler/codegen/simd_target.blood`):**
+  - `simd_isa_for(.X86_64None, cc_flags)` starts from general-regs-only (so empty or `-march=x86-64-v3` flags stay `SimdIsa.Generic`, while explicit `-mavx2` opt-in remains possible).
+  - Gated `target_has_bmi2` and `target_has_crc32c` on `!target_is_bare(target)` alongside `target_has_pclmul` and `target_crypto_state`.
+- **Preemption safepoints (`compiler/llvm/preempt.blood`):**
+  - Disabled `preempt_fn_eligible` and failed closed in `preempt_emit_entry` on freestanding targets (`target_is_freestanding`), eliminating implicit `@llvm.threadlocal.address.p0` preemption polls.
+- **Clang flags, `Ffi.none` C sources & cache keys (`compiler/emit/cc/flags.blood`, `compiler/emit/native/flags.blood`, `compiler/drive_core/workspace/manifest/parse.blood`):**
+  - Added `BARE_X86_64_FLAGS = ["-ffreestanding", "-mno-red-zone", "-mgeneral-regs-only", "-fno-stack-protector"]` to `emit_cc_flags_for_resolved` (both Dev/Test and Release), `cc_identity_for_target`, `cc_flag_is_target_bound`, and `native_plan_flags_with` (seeded before package `c_flags` so `Ffi.none` C sources compile freestanding while `-fno-pic`/`-mcmodel=kernel` can override).
+  - Extended `c_flag_allowed` with `-ffreestanding`, `-nostdlibinc`, `-fno-builtin`, `-mno-red-zone`, `-mgeneral-regs-only`, `-msoft-float`, `-mcmodel=small`, `-mcmodel=kernel`, `-fno-stack-protector`, `-fno-pic`, `-fno-pie`.
+- **Resolved design questions:**
+  - **Relocation/code model:** Default stays `-fPIC` on bare ELF (matching Krona UEFI relocation); `Ffi.none.c_flags` admits `-fno-pic`, `-fno-pie`, `-mcmodel=small`, and `-mcmodel=kernel`.
+  - **Stack probes:** Omitted `"probe-stack"="inline-asm"` and `"stack-probe-size"` on bare (no OS guard-page assumption) while preserving compile-time `"warn-stack-size"="16777216"`.
+  - **Explicit FP (`f32`/`f64`):** Verified with Clang 23.1.8 that `"-x87,-mmx,-sse"` lowers `f64` arithmetic to GPR-only soft-float libcalls (`__adddf3`) with zero x87/SSE registers (fails closed at `ld --no-undefined` unless soft-float builtins are supplied).
+  - **`libLLVM` parity:** `X86_64None` stays exclusively on Clang children (`cc_digest.blood`), so `noredzone` and `BARE_X86_64_FLAGS` apply uniformly and fold into `CcIdentity`/`BackingObjSpec`/`emit_obj_key`/`native_job_key`.
+- **Verification evidence:**
+  - `dev test -- compiler/llvm/llvm_rt_sigs_tests.blood compiler/llvm/cpu_features_tests.blood compiler/llvm/clmul_x86_tests.blood compiler/llvm/bare_rt_tests.blood compiler/drive_core/workspace/manifest_tests.blood`: 95/95 passed; `dev test -- -k 'bare' compiler/emit/cc_tests.blood`: 3/3 passed.
+  - `dev checks`: passed (0 new lint findings across 12 files, `kaizen --strict` 23/23, 11/11 fork tests, 62/62 workspace tests, `zban check`, `mara project validate`).
+  - `dev build`: built `target/fork/blood` `0.0.28`, smoke test `ok`.
+  - Outside-judge (`target/fork/blood` + Clang 23.1.8 + `objdump -d --no-show-raw-insn` + `ld --gc-sections --no-undefined -static`, unset `BLOOD_CPU`):
+    - Bare `--emit ir`: every shard defining functions has `noredzone`, `"target-features"="-x87,-mmx,-sse"`, no `probe-stack`, no `thread_local`.
+    - Bare `--release` archive (`libbare_rel.a`), `--dev` archive (`libbare_dev.a`), and standalone linked ELF64 (`kern.elf`): `redzone=0`, `simd_fp_cpuid=0`, `tls_seg=0`, `syscall_bad_chk=0` (including `Ffi.none` C source verified `__STDC_HOSTED__ == 0`).
+    - Negative control (`x86_64-unknown-linux-gnu` on identical Blood source): `redzone=2`, `simd_fp_cpuid=147` (proving the disassembly audit catches regressions).
+    - Explicit `f64` control (`fp_add`): lowers to GPR-only `call __adddf3` with zero x87/SSE registers.
