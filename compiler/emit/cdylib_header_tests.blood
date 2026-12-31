@@ -4330,3 +4330,21 @@ namespace tpa
         }
     }
 }
+
+test "bare x86_64-unknown-none header omits hosted embedding hooks while Linux keeps them" {
+    provide { std.os.Libc } {
+        let src = "namespace bare;\n@export(\"bare_sum\") pub fn bare_sum(a: u64, b: u64) -> u64 { a + b }\n"
+        let HdrClosed { bundle, names, lineages, defs: _ } = hdr_k2_close([("src/bare.blood", src)], "bare", "x86_64-unknown-linux-gnu", [])?
+        let linux = cdylib_emit_header_with(bundle, "include/bare.h", names, lineages, [], "")?
+        assert linux.contains("blood_thread_enter")
+        assert linux.contains("blood_last_trap_code")
+        bundle.target = "x86_64-unknown-none"
+        let h = cdylib_emit_header_with(bundle, "include/bare.h", names, lineages, [], "")?
+        assert h.contains("uint64_t bare_sum(")
+        assert !h.contains("blood_thread_enter")
+        assert !h.contains("blood_thread_leave")
+        assert !h.contains("blood_last_trap_code")
+        assert !h.contains("blood_last_trap_msg")
+        assert !h.contains("blood_cdylib_last_trap")
+    }
+}
