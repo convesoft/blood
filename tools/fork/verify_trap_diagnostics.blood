@@ -85,6 +85,29 @@ pub fn extract_rodata_sections(readelf_s: str) -> Vec<str> {
     seen
 }
 
+/// Checks decoded `readelf -p <section>` string-dump entries (`  [  <hex>]  <text>`) for any
+/// forbidden substring in `needles`, ignoring `File:` and `String dump` headers and avoiding
+/// 16-byte `objdump -s` row wrapping that splits strings across line boundaries.
+/// @mara verifies REQ-FREESTANDING-TRAP-DIAG
+pub fn rodata_dump_has_needle(readelf_p: str, needles: [str]) -> Option<str> {
+    for raw in readelf_p.split("\n") {
+        let trimmed: str = std.text.trim(raw)
+        if !trimmed.starts_with("[") { continue }
+        let rb: u64 = try {
+            std.text.find(trimmed, "]")?
+        } catch {
+            NotFound {} => continue,
+        }
+        let content: str = trimmed[(rb + 1u64)..trimmed.len()].clone()
+        for needle in needles {
+            if content.contains(needle) {
+                return .Some(needle.clone())
+            }
+        }
+    }
+    .None
+}
+
 /// True when `addr2line -f -i -s` output contains an exact function symbol line `want_sym`.
 /// @mara verifies REQ-FREESTANDING-TRAP-DIAG
 pub fn addr2line_has_exact_symbol(a2l_out: str, want_sym: str) -> bool {
@@ -362,9 +385,9 @@ pub fn d_ir_probe() {
     }
     let rodata_secs: Vec<str> = extract_rodata_sections(sec_sym)
     for rsec in rodata_secs {
-        let dump: str = must_ok("objdump -s -j ${rsec} libdiag_sym.a", run_capture("objdump", ["-s", "-j", rsec.clone(), sym_a.clone()], "")?)?
-        if dump.contains("lib.blood") || dump.contains("diagpkg") {
-            return .Err("libdiag_sym.a section ${rsec} leaked source path into loaded .rodata")
+        let dump: str = must_ok("readelf -p ${rsec} libdiag_sym.a", run_capture("readelf", ["-p", rsec.clone(), sym_a.clone()], "")?)?
+        if rodata_dump_has_needle(dump, ["lib.blood", "diagpkg"]) is .Some(leak) {
+            return .Err("libdiag_sym.a section ${rsec} leaked '${leak}' into loaded .rodata")
         }
     }
 

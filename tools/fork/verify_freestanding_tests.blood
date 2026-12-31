@@ -198,6 +198,12 @@ test "extract_rodata_sections, addr2line exact matchers, and count_symbol_call_s
     let rsecs: Vec<str> = extract_rodata_sections(sec_txt)
     assert rsecs == [".rodata", ".rodata.str1.1", ".rodata.cst8"]
 
+    // Boundary-crossing string at offset 0x480c is caught in `readelf -p` without false-matching `File:`.
+    let clean_ro: str = "File: /work/diagpkg/libdiag_sym.a(foo.o)\n\nString dump of section '.rodata':\n  [     0]  ok_const\n"
+    assert rodata_dump_has_needle(clean_ro, ["lib.blood", "diagpkg"]) is .None
+    let leaky_ro: str = "File: /work/x.a(bar.o)\n\nString dump of section '.rodata':\n  [  480c]  src/lib.blood\n"
+    assert rodata_dump_has_needle(leaky_ro, ["lib.blood", "diagpkg"]) == .Some("lib.blood")
+
     let a2l: str = "__blood_trap_bounds\nlib.blood:60\nlib.blood:6 (discriminator 1)\n"
     assert addr2line_has_exact_symbol(a2l, "__blood_trap_bounds")
     assert !addr2line_has_exact_symbol(a2l, "__blood_trap_bound")
