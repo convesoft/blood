@@ -137,6 +137,7 @@ rt.o:
 unit.o:
 0000000000000000 T blood$$krona_helper$$0123
 0000000000000000 W .fn_anon
+0000000000000000 R .other_sym
 """
     let nm_u: str = """
 user.o:
@@ -146,11 +147,13 @@ user.o:
                  U blood$$krona_helper$$0123
                  U .fn_anon
                  U .blame_caller
+                 U .other_sym
                  U __blood_arena_cap
                  U malloc
 """
     let bad: Vec<str> = audit_archive_undef_symbols(nm_u, nm_def, ["fill"])
-    assert bad.len() == 2u64
+    assert bad.len() == 3u64
+    assert bad.contains(".other_sym")
     assert bad.contains("__blood_arena_cap")
     assert bad.contains("malloc")
 }

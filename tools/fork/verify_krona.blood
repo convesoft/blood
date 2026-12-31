@@ -416,19 +416,22 @@ priv fn cmd_verify_krona(root: str, cache_root: str, args: [str]) -> Result<u8, 
         return .Err("isolated PATH resolved blood to '${resolved_blood}', expected '${cand_blood}'")
     }
 
-    // Provenance negative control 2: under a mismatched workspace `toolchain: "0.0.25"` pin,
-    // `BLOOD_TOOLCHAIN=local` must keep running the candidate binary instead of execing `~/.blood/toolchains/`.
+    // Provenance negative control 2: under an unavailable workspace `toolchain: "9.9.9"` pin,
+    // a dispatch-sensitive command (`blood guide upgrading`) MUST fail without `BLOOD_TOOLCHAIN=local`
+    // and MUST succeed with `BLOOD_TOOLCHAIN=local`, proving our override actually suppresses dispatch.
     let pin_dir: str = "${scratch}/pin-check"
     let _ = mkdir_strict(pin_dir)?
-    let _ = write_file_strict("${pin_dir}/workspace.blood", "Workspace { members: [], toolchain: \"0.0.25\" }\n")?
-    let pinned_ver: str = std.text.trim(must_ok(
+    let _ = write_file_strict("${pin_dir}/workspace.blood", "Workspace { members: [], toolchain: \"9.9.9\" }\n")?
+    let _ = must_fail(
+        "unpinned workspace dispatch negative control",
+        run_with_env_capture(["-u", "BLOOD_TOOLCHAIN", "PATH=${isolated_path}"], "blood", ["guide", "upgrading"], pin_dir)?,
+        "9.9.9",
+    )?
+    let _ = must_ok(
         "BLOOD_TOOLCHAIN=local pin control",
-        run_with_env_capture(["BLOOD_TOOLCHAIN=local", "PATH=${isolated_path}"], "blood", ["--version"], pin_dir)?,
-    )?)
-    if pinned_ver != blood_ver {
-        return .Err("BLOOD_TOOLCHAIN=local control dispatched to '${pinned_ver}', expected '${blood_ver}'")
-    }
-    let isolation_verdict: str = "PASS (BLOOD_TOOLCHAIN=local; which blood -> ${cand_blood}; empty-bin PATH control + mismatched 0.0.25 workspace-pin control blocked ambient ~/.blood fallback)"
+        run_with_env_capture(["BLOOD_TOOLCHAIN=local", "PATH=${isolated_path}"], "blood", ["guide", "upgrading"], pin_dir)?,
+    )?
+    let isolation_verdict: str = "PASS (BLOOD_TOOLCHAIN=local; which blood -> ${cand_blood}; empty-bin PATH control + two-sided 9.9.9 workspace-pin dispatch control verified)"
     std.sys.Stdio.eprintln("verify krona: [PASS] compiler provenance, PATH isolation, and toolchain-pin negative controls")
 
     // Seal fork-matched std-store for the candidate binary.
@@ -502,7 +505,7 @@ priv fn cmd_verify_krona(root: str, cache_root: str, args: [str]) -> Result<u8, 
     let clean_note: str = if bor_status_after.len() == 0u64 { "PASS (git status clean and HEAD unchanged before and after)" } else { "PASS (git status and HEAD unchanged before and after)" }
 
     let replay_task: str = if cfg.release { "dev verify krona-release" } else { "dev verify krona" }
-    let replay: str = "BLOOD_BOR_DIR=${bor_src} BLOOD_BOR_REV=${bor_tested_sha} ${replay_task}"
+    let replay: str = "BLOOD_BOR_DIR='${bor_src}' BLOOD_BOR_REV='${bor_tested_sha}' ${replay_task}"
     let record: str = format_krona_handoff_record(KronaHandoffRecord {
         blood_sha,
         blood_dirty: prov.dirty,

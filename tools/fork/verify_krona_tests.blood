@@ -103,7 +103,7 @@ test "parse_build_provenance, count_make_check_scripts, and format_krona_handoff
         linked_symbol_verdict: "PASS (`nm -u` linked)",
         redzone_isa_verdict: "PASS (`objdump -d --no-show-raw-insn`)",
         qemu_suite_verdict: "PASS (`make check-boot` exit 0: 25 check scripts)",
-        replay_command: "BLOOD_BOR_DIR=/work/bor BLOOD_BOR_REV=bbbb dev verify krona-release",
+        replay_command: "BLOOD_BOR_DIR='/work/bor' BLOOD_BOR_REV='bbbb' dev verify krona-release",
     })
     assert text.contains("convesoft/blood SHA: ${sha40} (dirty=0)")
     assert text.contains("build variant:       --release")
@@ -112,6 +112,9 @@ test "parse_build_provenance, count_make_check_scripts, and format_krona_handoff
     assert text.contains("convesoft/bor SHA:   bbbb")
     assert text.contains("host check/lint/test/build: PASS (`blood test`: 86/86)")
     assert text.contains("insn_check unit:            PASS (`python3 -B tools/test_insn_check.py`: OK)")
+    assert text.contains("archive symbols:            PASS (`nm -u`)")
+    assert text.contains("linked symbols:             PASS (`nm -u` linked)")
     assert text.contains("red-zone & ISA:             PASS (`objdump -d --no-show-raw-insn`)")
-    assert text.contains("replay command:      BLOOD_BOR_DIR=/work/bor BLOOD_BOR_REV=bbbb dev verify krona-release")
+    assert text.contains("boot & guest suite:         PASS (`make check-boot` exit 0: 25 check scripts)")
+    assert text.contains("replay command:      BLOOD_BOR_DIR='/work/bor' BLOOD_BOR_REV='bbbb' dev verify krona-release")
 }
