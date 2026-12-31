@@ -36,13 +36,26 @@ build/krona.a build/compat.a: | build
     }
     assert patched_ok
 
+    // Adopted Bor Makefile (`tools/blood` with `--target x86_64-unknown-none`) rewrites to isolated `blood`.
+    let adopted: str = """
+build/krona.a build/compat.a: | build
+\ttools/blood build $$(@F:.a=) --release --target x86_64-unknown-none --emit staticlib -o $$@
+"""
+    assert match patch_bor_makefile_for_freestanding(adopted) {
+        .Ok((text, note)) =>
+            text.contains("\tblood build $$(@F:.a=) --release --target x86_64-unknown-none --emit staticlib -o $$@")
+                && !text.contains("tools/blood")
+                && note.contains("isolated candidate `blood`"),
+        .Err(_) => false,
+    }
+
     // Already-migrated Bor Makefile passes with a no-op note.
     let migrated: str = """
 build/krona.a build/compat.a: | build
 \tblood build $$(@F:.a=) --target x86_64-unknown-none --release --emit staticlib -o $$@
 """
     assert match patch_bor_makefile_for_freestanding(migrated) {
-        .Ok((_, note)) => note.contains("already targets x86_64-unknown-none"),
+        .Ok((_, note)) => note.contains("already invokes candidate `blood`"),
         .Err(_) => false,
     }
 

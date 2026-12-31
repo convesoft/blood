@@ -388,3 +388,97 @@ test "unit_entry_ir_tracked on bare x86_64-unknown-none omits TLS arena, argv, a
     }
     assert rejected
 }
+
+test "bare x86-64 trap diagnostics: signal_safe nomerge, raw-parts bounds trap, export null site, and closure thunk noinline" {
+    assert signal_trap_ir_for(.X86_64None) == BARE_SIGNAL_TRAP_IR
+    assert signal_trap_ir_for(.X86_64None).contains("call void @llvm.trap() #1")
+    assert signal_trap_ir_for(.X86_64Linux) == SIGNAL_TRAP_IR
+    assert !signal_trap_ir_for(.X86_64Linux).contains("#1")
+
+    // Signal-safe body emits `#1` (`nomerge`) on bare targets and keeps plain `@llvm.trap()` on Linux.
+    let m = unit_empty_module()
+    m.types = [BirTypeNode.Unit]
+    m.refs = [tcallee(0x7a02)]
+    m.names = [BirName { def: 0, name: "demo.sig_trap" }]
+    let sf = bare_test_fn([], [BirBlock {
+        id: 0, label: "entry", insts: [],
+        term: BirTerminator.Trap { kind: BirTrapKind.BoundsCheck, origin: Option.Some(9u32) },
+        loop_origin: Option.None,
+    }], Option.None)
+    sf.signal_safe = true
+    sf.counted = Option.Some(FnOwnership { regs: [], slots: [], blocks: [BlockOwnership { dead_on_entry: [], entry: [], insts: [] }] })
+    m.functions = [BirFunctionEntry { def: 0, function: sf }]
+
+    let bare_sig_ir = emit_fn_unit(fixture_unit_input(
+        BirWire { target: "x86_64-unknown-none", entry_abi: EntryAbi.Library, arena_capacity_bytes: 0, unchecked_bounds: false, module: m.clone(), library: Option.None },
+        0, StepCount.Off, false,
+    )?)?
+    assert bare_sig_ir.contains("call void @llvm.trap() #1")
+    assert bare_sig_ir.contains("attributes #1 = { cold noreturn nounwind nomerge noredzone")
+
+    let linux_sig_ir = emit_fn_unit(fixture_unit_input(
+        BirWire { target: "x86_64-unknown-linux-gnu", entry_abi: EntryAbi.Library, arena_capacity_bytes: 0, unchecked_bounds: false, module: m, library: Option.None },
+        0, StepCount.Off, false,
+    )?)?
+    assert linux_sig_ir.contains("call void @llvm.trap()\n")
+    assert !linux_sig_ir.contains("call void @llvm.trap() #1")
+
+    // `push_bare_bounds_or_inline_trap` lowers to named `@__blood_trap_bounds_check(ptr null) #1`
+    // on bare non-signal-safe, `@llvm.trap() #1` on bare signal-safe, and inline `@llvm.trap()` on Linux.
+    let fe_bare = FnEmitter {
+        frame: ValueFrame { slots: [], regs: [], next: 0 },
+        key: tsym(1), traps: trap_table(), glue: [], states: [], moved: [], at: Option.None,
+        target: .X86_64None, rt_mode: RtMode.Library,
+    }
+    let out_bare = ""
+    push_bare_bounds_or_inline_trap(mut out_bare, mut fe_bare)
+    assert out_bare.contains("call void @__blood_trap_bounds_check(ptr null) #1")
+    let has_decl = for r in fe_bare.traps.sites {
+        if r.key == "@__blood_trap_bounds_check" { break true }
+    } else { false }
+    assert has_decl
+
+    let fe_bare_sig = FnEmitter {
+        frame: ValueFrame { slots: [], regs: [], next: 0 },
+        key: tsym(1), traps: trap_table(), glue: [], states: [], moved: [], at: Option.None,
+        target: .X86_64None, signal_safe: true, rt_mode: RtMode.Library,
+    }
+    let out_bare_sig = ""
+    push_bare_bounds_or_inline_trap(mut out_bare_sig, mut fe_bare_sig)
+    assert out_bare_sig == BARE_SIGNAL_TRAP_IR
+    assert fe_bare_sig.traps.sites.len() == 0u64
+
+    let fe_linux = FnEmitter {
+        frame: ValueFrame { slots: [], regs: [], next: 0 },
+        key: tsym(1), traps: trap_table(), glue: [], states: [], moved: [], at: Option.None,
+        target: .X86_64Linux, rt_mode: RtMode.Library,
+    }
+    let out_linux = ""
+    push_bare_bounds_or_inline_trap(mut out_linux, mut fe_linux)
+    assert out_linux == SIGNAL_TRAP_IR
+    assert !out_linux.contains("#1")
+
+    // `@export` trampoline traps on bare use `ptr null` without interning `@.site_anon`.
+    let traps_b = trap_table()
+    let tramp_b = Tramp { allocas: "", site_fn: "@.fn_anon", target: .X86_64None, signal_safe: false }
+    let t_bare = tramp_trap_ir(tramp_b, mut traps_b, "bounds_check")
+    assert t_bare == "  call void @__blood_trap_bounds_check(ptr null) #1\n  unreachable\n"
+    assert traps_b.trap_interns == 1u64
+    assert traps_b.sites.len() == 0u64
+
+    let traps_bs = trap_table()
+    let tramp_bs = Tramp { allocas: "", site_fn: "@.fn_anon", target: .X86_64None, signal_safe: true }
+    assert tramp_trap_ir(tramp_bs, mut traps_bs, "bounds_check") == BARE_SIGNAL_TRAP_IR
+
+    let traps_l = trap_table()
+    let tramp_l = Tramp { allocas: "", site_fn: "@.fn_anon", target: .X86_64Linux, signal_safe: false }
+    assert tramp_trap_ir(tramp_l, mut traps_l, "bounds_check").contains("@.site_")
+
+    // Bare library metadata omits per-function `@.fn_*` blame strings while Linux keeps them.
+    let sample_blames: Vec<EntryBlame> = [EntryBlame { sym: UnitSym { raw: "@.fn_deadbeef" }, text: "diagpkg.probe#0123456789ab" }]
+    let bare_meta = unit_library_metadata("x86_64-unknown-none", .X86_64None, sample_blames, false)
+    assert !bare_meta.contains("@.fn_deadbeef")
+    assert !bare_meta.contains("diagpkg.probe")
+    let linux_meta = unit_library_metadata("x86_64-unknown-linux-gnu", .X86_64Linux, sample_blames, false)
+    assert linux_meta.contains("@.fn_deadbeef")
+}

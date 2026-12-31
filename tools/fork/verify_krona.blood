@@ -191,19 +191,39 @@ pub fn build_isolated_path(cand_bin_dir: str, ambient_path: str, blocked_dirs: [
     std.text.join(parts, ":")
 }
 
-/// Minimal disposable-checkout Makefile override for `convesoft/bor`: switches `build/krona.a` and
-/// `build/compat.a` from hosted `BLOOD_CPU=-mgeneral-regs-only blood build ...` to freestanding
-/// `blood build $(@F:.a=) --target x86_64-unknown-none --release --emit staticlib -o $@`.
+/// Minimal disposable-checkout Makefile override for `convesoft/bor`: ensures `build/krona.a` and
+/// `build/compat.a` invoke our isolated candidate `blood` on `PATH` targeting
+/// `x86_64-unknown-none` without `BLOOD_CPU=-mgeneral-regs-only` (supporting both post-adoption
+/// `tools/blood build ... --release --target x86_64-unknown-none ...` and legacy hosted rules).
 pub fn patch_bor_makefile_for_freestanding(makefile_text: str) -> Result<(str, str), str> {
+    let adopted_rule: str = "\ttools/blood build $$(@F:.a=) --release --target x86_64-unknown-none --emit staticlib -o $$@"
+    let adopted_patched: str = "\tblood build $$(@F:.a=) --release --target x86_64-unknown-none --emit staticlib -o $$@"
     let old_rule: str = "\tBLOOD_CPU=-mgeneral-regs-only blood build $$(@F:.a=) --release --emit staticlib -o $$@"
     let new_rule: str = "\tblood build $$(@F:.a=) --target x86_64-unknown-none --release --emit staticlib -o $$@"
-    if makefile_text.contains(new_rule) && !makefile_text.contains("BLOOD_CPU=-mgeneral-regs-only") {
-        return .Ok((makefile_text.clone(), "none (Bor Makefile already targets x86_64-unknown-none without BLOOD_CPU=-mgeneral-regs-only)"))
+    if (makefile_text.contains(new_rule) || makefile_text.contains(adopted_patched))
+        && !makefile_text.contains("BLOOD_CPU=-mgeneral-regs-only")
+        && !makefile_text.contains(adopted_rule)
+    {
+        return .Ok((makefile_text.clone(), "none (Bor Makefile already invokes candidate `blood` targeting x86_64-unknown-none without BLOOD_CPU=-mgeneral-regs-only)"))
+    }
+    let adopted_pos: Option<u64> = try {
+        .Some(std.text.find(makefile_text, adopted_rule)?)
+    } catch {
+        NotFound {} => .None,
+    }
+    if adopted_pos is .Some(pos) {
+        let before: str = makefile_text[0u64..pos].clone()
+        let after: str = makefile_text[(pos + adopted_rule.len())..makefile_text.len()].clone()
+        let patched: str = "${before}${adopted_patched}${after}"
+        if patched.contains("BLOOD_CPU=-mgeneral-regs-only") {
+            return .Err("Bor Makefile still references BLOOD_CPU=-mgeneral-regs-only after patching")
+        }
+        return .Ok((patched, "replaced `tools/blood` with isolated candidate `blood` in adopted `x86_64-unknown-none` staticlib rule"))
     }
     let pos: u64 = try {
         std.text.find(makefile_text, old_rule)?
     } catch {
-        NotFound {} => return .Err("Bor Makefile does not contain expected hosted staticlib rule: '${std.text.trim(old_rule)}'"),
+        NotFound {} => return .Err("Bor Makefile does not contain expected staticlib rule (`tools/blood build ... --target x86_64-unknown-none` or legacy `BLOOD_CPU=-mgeneral-regs-only`)"),
     }
     let before: str = makefile_text[0u64..pos].clone()
     let after: str = makefile_text[(pos + old_rule.len())..makefile_text.len()].clone()

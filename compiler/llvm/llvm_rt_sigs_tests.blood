@@ -1310,9 +1310,10 @@ test "base_unit_c_decls_for matches canonical C_RT_SIGS and DECL_* across all 19
     for i in 0..TARGET_PROFILES.len {
         let target = TARGET_PROFILES[i].target
         let win = target_is_windows(target)
+        let bare = target_is_bare(target)
         let ptr = target_ptr_width(target)
         let got = base_unit_c_decls_for(target)
-        let want_len: u64 = if win { 20u64 } else { 23u64 }
+        let want_len: u64 = if win { 20u64 } else if bare { 22u64 } else { 23u64 }
         assert got.len() == want_len
         for j in 0..got.len() {
             assert got[j].kind is RowKind.Declare { kind: DeclKind.RuntimeFn }
@@ -1325,7 +1326,7 @@ test "base_unit_c_decls_for matches canonical C_RT_SIGS and DECL_* across all 19
         rebuilt.push(c_decl("llvm.memcpy.p0.p0.i64", DECL_MEMCPY))
         rebuilt.push(c_decl("llvm.memmove.p0.p0.i64", DECL_MEMMOVE))
         rebuilt.push(c_decl("llvm.memset.p0.i64", DECL_MEMSET))
-        rebuilt.push(c_decl("llvm.threadlocal.address.p0", DECL_TLS_ADDR))
+        if !bare { rebuilt.push(c_decl("llvm.threadlocal.address.p0", DECL_TLS_ADDR)) }
         rebuilt.push(c_decl("llvm.uadd.with.overflow.i64", DECL_UADD_OVF_I64))
         rebuilt.push(c_decl("llvm.umul.with.overflow.i64", DECL_UMUL_OVF_I64))
         rebuilt.push(c_decl("llvm.ctlz.i64", DECL_CTLZ_I64))
@@ -1336,6 +1337,7 @@ test "base_unit_c_decls_for matches canonical C_RT_SIGS and DECL_* across all 19
         for j in 0..got.len() {
             assert got[j].key == rebuilt[j].key && got[j].text == rebuilt[j].text
         }
+        assert has_emit_row(got, "@llvm.threadlocal.address.p0") == !bare
         assert has_emit_row_text(got, "@llvm.ctlz.i64", "declare i64 @llvm.ctlz.i64(i64, i1 immarg) nounwind readnone\n")
         assert has_emit_row_text(got, "@llvm.uadd.sat.i64", "declare i64 @llvm.uadd.sat.i64(i64, i64) nounwind readnone\n")
         assert has_emit_row_text(got, "@llvm.umin.i64", "declare i64 @llvm.umin.i64(i64, i64) nounwind readnone\n")
@@ -1526,7 +1528,7 @@ test "bare x86-64 unit_attrs_for stamps noredzone and general-regs-only without 
     assert !bare.contains("stack-probe-size")
     assert bare.contains("\"target-cpu\"=\"x86-64\"")
     assert bare.contains("\"target-features\"=\"-x87,-mmx,-sse\"")
-    assert bare.contains("attributes #1 = { cold noreturn nounwind noredzone \"target-cpu\"=\"x86-64\" \"target-features\"=\"-x87,-mmx,-sse\" }\n")
+    assert bare.contains("attributes #1 = { cold noreturn nounwind nomerge noredzone \"target-cpu\"=\"x86-64\" \"target-features\"=\"-x87,-mmx,-sse\" }\n")
 
     let explicit = unit_attrs_for(UnitUnwind.None, LlvmTarget.X86_64None, TargetCpuAttrs { cpu: "x86-64", features: "-x87,-mmx,-sse,+sse2" })
     assert explicit.contains("\"target-features\"=\"-x87,-mmx,-sse,+sse2\"")
@@ -1543,7 +1545,19 @@ test "bare x86-64 unit_attrs_for stamps noredzone and general-regs-only without 
     assert bare_rows[0].text.contains("nounwind noredzone")
     assert bare_rows[0].text.contains("\"target-features\"=\"-x87,-mmx,-sse\"")
     assert !bare_rows[0].text.contains("probe-stack")
-    assert bare_rows[1].text == "attributes #1 = { cold noreturn nounwind noredzone \"target-cpu\"=\"x86-64\" \"target-features\"=\"-x87,-mmx,-sse\" }\n"
+    assert bare_rows[1].text == "attributes #1 = { cold noreturn nounwind nomerge noredzone \"target-cpu\"=\"x86-64\" \"target-features\"=\"-x87,-mmx,-sse\" }\n"
+
+    // Under `--symbols` (`LocateMode.Lines`), bare x86-64 omits `uwtable` (zero ALLOC `.eh_frame`)
+    // while hosted Linux still promotes `UnitUnwind.None` to `uwtable`.
+    let bare_sym_rows: Vec<EmitRow> = []
+    push_unit_attr_rows(mut bare_sym_rows, UnitUnwind.None, LlvmTarget.X86_64None, LocateMode.Lines, TargetCpuAttrs {}, Sanitizer.None)
+    assert !bare_sym_rows[0].text.contains("uwtable")
+    assert bare_sym_rows[0].text.contains("nounwind noredzone")
+    assert bare_sym_rows[1].text == "attributes #1 = { cold noreturn nounwind nomerge noredzone \"target-cpu\"=\"x86-64\" \"target-features\"=\"-x87,-mmx,-sse\" }\n"
+
+    let linux_sym_rows: Vec<EmitRow> = []
+    push_unit_attr_rows(mut linux_sym_rows, UnitUnwind.None, LlvmTarget.X86_64Linux, LocateMode.Lines, TargetCpuAttrs {}, Sanitizer.None)
+    assert linux_sym_rows[0].text.contains("uwtable")
 
     let linux_rows: Vec<EmitRow> = []
     push_unit_attr_rows(mut linux_rows, UnitUnwind.None, LlvmTarget.X86_64Linux, LocateMode.Off, TargetCpuAttrs { cpu: "x86-64-v3" }, Sanitizer.None)

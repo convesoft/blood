@@ -251,12 +251,13 @@ pub fn bare_effective_cpu_attrs(target: LlvmTarget, attrs: TargetCpuAttrs) -> Ta
 }
 
 /// The `attributes #1` (cold noreturn trap) record for `target`: byte-identical to
-/// [[UNIT_ATTR_TRAP]] on hosted and Wasm targets, and carries `noredzone` plus effective bare
-/// CPU/feature attributes on bare-metal targets so every defined trap thunk stays kernel-safe.
+/// [[UNIT_ATTR_TRAP]] on hosted and Wasm targets, and carries `nomerge` + `noredzone` plus
+/// effective bare CPU/feature attributes on bare-metal targets so every trap site stays distinct
+/// (preserving per-check DWARF source lines under `-O2`) and kernel-safe.
 pub fn unit_trap_attrs_for(target: LlvmTarget, attrs: TargetCpuAttrs) -> str {
     if !target_is_bare(target) { return UNIT_ATTR_TRAP.clone() }
     let suffix = target_cpu_attr_suffix(bare_effective_cpu_attrs(target, attrs))
-    "attributes #1 = { cold noreturn nounwind noredzone${suffix} }\n"
+    "attributes #1 = { cold noreturn nounwind nomerge noredzone${suffix} }\n"
 }
 
 priv fn format_unit_attrs(u: UnitUnwind, suffix: str) -> str {

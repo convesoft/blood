@@ -81,6 +81,14 @@ pub fn emitter_alloc_site(mut fe: FnEmitter) -> str {
 /// A `signal_safe` body's or C entry's every trap: the hardware trap, which reads no thread
 /// state, formats nothing and never unwinds through the C frames a signal interrupted.
 pub const SIGNAL_TRAP_IR: str = "  call void @llvm.trap()\n  unreachable\n"
+/// Bare-metal `signal_safe` trap: tags `@llvm.trap()` with `#1` (`nomerge`) so distinct checks in
+/// a `signal_safe` body keep separate source lines under `--symbols` without adding stub calls.
+pub const BARE_SIGNAL_TRAP_IR: str = "  call void @llvm.trap() #1\n  unreachable\n"
+
+/// Selects [[BARE_SIGNAL_TRAP_IR]] on bare-metal targets and [[SIGNAL_TRAP_IR]] elsewhere.
+pub fn signal_trap_ir_for(target: LlvmTarget) -> str {
+    if target_is_bare(target) { BARE_SIGNAL_TRAP_IR } else { SIGNAL_TRAP_IR }
+}
 
 /// One trap's IR: the runtime's `@__blood_trap_<kind>(site)` (it records the trap and unwinds to
 /// the thread's boundary), or [[SIGNAL_TRAP_IR]] in a `signal_safe` body or entry.
@@ -109,7 +117,7 @@ priv fn push_emitter_trap(mut out: str, mut fe: FnEmitter, kind: str, origin: Op
 
 pub fn inst_trap(mut out: str, mut fe: FnEmitter, kind: str) {
     if fe.signal_safe {
-        inst_push(mut out, fe, "  call void @llvm.trap()")
+        inst_push(mut out, fe, if target_is_bare(fe.target) { "  call void @llvm.trap() #1" } else { "  call void @llvm.trap()" })
         inst_push(mut out, fe, "  unreachable")
         return
     }

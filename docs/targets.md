@@ -41,7 +41,7 @@ The compiler reads every target from `TARGET_PROFILES` in
 ## Notes
 
 - `staticlib` works only for arm64 Apple, Linux ELF (glibc/musl) and bare ELF (`none-x64`) targets.
-- `none-x64` emits a zero-libc, zero-TLS, zero-allocator freestanding staticlib with `ud2` traps (no per-site/function blame), admitting `@c_fn(..., signal_safe: true)` roots and hook-free `--emit-header` (failing closed on hosted `std.sys.*`, `errno`, TLS, preemption, and heap; linkers supply `-ffreestanding` `mem*`). Codegen defaults to `-ffreestanding -mno-red-zone -mgeneral-regs-only -fno-stack-protector -fPIC` (`noredzone`, no stack probes, scalar crypto/CRC/BMI2; `Ffi.none.c_flags` overrides C sources). `--lto`/`--rt-prefix` are refused.
+- `none-x64` emits a zero-libc, zero-TLS, zero-allocator staticlib with `nomerge` `ud2` trap stubs (no blame tables; `--symbols` adds non-ALLOC DWARF with zero `.eh_frame`), `@c_fn(..., signal_safe: true)` roots, and hook-free `--emit-header` (failing closed on `std.sys.*`, `errno`, TLS, preemption, and heap; linkers supply `mem*`). Defaults: `-ffreestanding -mno-red-zone -mgeneral-regs-only -fno-stack-protector -fPIC` (`noredzone`, no probes, scalar crypto; `Ffi.none.c_flags` overrides C). `--lto`/`--rt-prefix` are refused.
 - Linux glibc cross-builds: if Clang lacks a sysroot, set `BLOOD_CC` to a wrapper named `clang` or `<triple>-clang` (no `.sh` suffix) passing `--target=<triple> --sysroot=<dir>` (optional `-B<gcc-dir>`).
 - Linux musl isolates `c_sources` via `-nostdlibinc -isystem` (`musl-dev`, native musl, or `BLOOD_MUSL_SYSROOT`); `--emit ir` is host-free.
 - Apple app targets (iOS, Mac Catalyst, tvOS, visionOS, watchOS) emit only `staticlib` and `ir`.
