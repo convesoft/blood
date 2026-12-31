@@ -1632,7 +1632,9 @@ fn qv2_artifacts(
         lazy = Qv2LazySites {}
         sites = ImportSites {}
         let library = qv2_target_program(prog, env.shape.kind)
-        let is_wasm = (try blood.drive_core.Target.parse_or_host(triple)).ok() is Option.Some(pt) && pt.is_wasm()
+        let parsed_target = (try blood.drive_core.Target.parse_or_host(triple)).ok()
+        let is_wasm = parsed_target is Option.Some(pt) && pt.is_wasm()
+        let is_bare = parsed_target is Option.Some(pt) && pt.is_bare()
         let native_spec: blood.emit.NativeLinkSpec = if is_wasm {
             let reached = qv2_reached_packages(link, env.program.pkgs, env.program.names)
             build_product_reach(mut product, reached)
@@ -1650,7 +1652,7 @@ fn qv2_artifacts(
         }
         let built = V2Root { product: root.product, name: root.name.clone(), native: native_spec, path: root.path.clone() }
         let export_symbols: Option<Vec<str>> = if blood.drive_core.link_is_library(env.shape.kind) {
-            Option.Some { value: qv2_export_symbols(mut cs, env.shape.exports)? }
+            Option.Some { value: qv2_export_symbols(mut cs, env.shape.exports, is_bare)? }
         } else { Option.None }
         blood.drive_core.advance_span(mut prof, mut phase, .NominalLabels)
         let raw_labels = prof_nominal_raw(prof_nominal_defs_from_session(mut cs, library), library)

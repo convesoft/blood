@@ -204,7 +204,8 @@ priv fn hdr_collect_exports(
     param_names: Map<str, Vec<str>>,
     root_lins: Vec<blood.ingest.Lineage>,
     rt_hooks: Vec<str>,
-    is_wasm: bool,
+    omit_hooks: bool,
+    is_bare: bool,
 ) -> HdrCollected fails { EmitFault } {
     let st = hdr_shim_new()
     let exports: Vec<HdrExportFn> = []
@@ -218,8 +219,9 @@ priv fn hdr_collect_exports(
             if sig.node is blood.SigNode.Fn { export_name: .None, .. } { continue }
         }
         let (f, local_types) = emit_decode_unit_body_only(cu.unit)?
-        // A `signal_safe` callback is a `hidden` symbol for C in the same image, never a prototype.
-        if f.signal_safe { continue }
+        // On hosted targets a `signal_safe` callback is a `hidden` symbol for C in the same image,
+        // never a public prototype; on bare targets rooted `signal_safe` callbacks are staticlib entries.
+        if f.signal_safe && !is_bare { continue }
         let .Some(c_name) = f.export_name else { continue }
         if blood.internal_runtime_symbol(c_name) { continue }
         if hdr_is_c_keyword(c_name) {
@@ -234,7 +236,7 @@ priv fn hdr_collect_exports(
         if !seen_names.insert_str_view(c_name) {
             fail EmitFault.BodyGap { item: c_name.clone(), reason: "duplicate @export symbol: $c_name" }
         }
-        if !is_wasm {
+        if !omit_hooks {
             // Native `write_embed_api` always defines the unprefixed `blood_*` hooks and aliases
             // `--rt-prefix` hooks onto them, so reject collisions with either set.
             for hook in blood.drive_core.CDYLIB_HOST_HOOKS {
@@ -280,7 +282,7 @@ priv fn hdr_render_decls(
     prog: blood.query.ClosedBundle,
     target: compiler.LlvmTarget,
     is_p32: bool,
-    is_wasm: bool,
+    omit_hooks: bool,
     rt_hooks: Vec<str>,
     move st: HdrShim,
     move exports: Vec<HdrExportFn>,
@@ -374,7 +376,7 @@ priv fn hdr_render_decls(
         decls.push("\n")
         for p in protos { decls.push(p); decls.push("\n") }
     }
-    if !is_wasm {
+    if !omit_hooks {
         if rt_hooks.len() != HDR_HOST_HOOK_RETS.len {
             fail EmitFault.BodyGap { item: "cdylib-header", reason: "embedding-runtime hook count mismatch" }
         }
@@ -464,10 +466,12 @@ pub fn cdylib_emit_header_with(prog: blood.query.ClosedBundle, header_path: str,
         fail EmitFault.BodyGap { item: rt_prefix.clone(), reason: "invalid --rt-prefix `$rt_prefix`" }
     }
     let is_wasm = compiler.target_is_wasm(target)
-    let rt_hooks: Vec<str> = if is_wasm { [] } else { blood.drive_core.cdylib_host_hooks_for(rt_prefix) }
+    let is_bare = compiler.target_is_bare(target)
+    let omit_hooks = is_wasm || is_bare
+    let rt_hooks: Vec<str> = if omit_hooks { [] } else { blood.drive_core.cdylib_host_hooks_for(rt_prefix) }
     let is_p32 = compiler.c_abi_ptr(compiler.c_abi(target)) is compiler.PtrWidth.B32
-    let HdrCollected { st, exports, seen_names } = hdr_collect_exports(prog, param_names, root_lins, rt_hooks, is_wasm)?
-    let rendered = hdr_render_decls(prog, target, is_p32, is_wasm, rt_hooks, move st, move exports)?
+    let HdrCollected { st, exports, seen_names } = hdr_collect_exports(prog, param_names, root_lins, rt_hooks, omit_hooks, is_bare)?
+    let rendered = hdr_render_decls(prog, target, is_p32, omit_hooks, rt_hooks, move st, move exports)?
     let defines = hdr_render_consts(consts, mut seen_names, rendered.decls)?
     hdr_wrap_guarded(header_path, defines, rendered.decls, rendered.needs_arm_neon, rt_prefix)
 }

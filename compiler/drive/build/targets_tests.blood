@@ -1660,3 +1660,80 @@ test "K2 BLOOD_NATIVE_TARGET=none-x64 refuses --lto and --rt-prefix before probi
         assert pfx_res.code == 1u8 && pfx_res.text.contains("--rt-prefix is not supported on bare target 'x86_64-unknown-none'")
     }
 }
+
+test "K2 bare staticlib admits @c_fn signal_safe callback-only roots and emits hook-free C11 headers while Linux refuses" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let dir = std.os.temp_dir(sse_tmp(), "b2-bare-cb-roots")?
+        defer { std.os.remove_all(dir) ?? () }
+        let cb_root = "$dir/cb_app"
+        let cb_src = "namespace app;\n@c_fn(\"cb_add\", signal_safe: true)\npub fn cb_add(a: u64, b: u64) -> u64 { a + b }\n"
+        tgt_lib_app(cb_root, ["cb_add"], [("lib.blood", cb_src)])?
+
+        let bare_pkg = tgt_run(
+            tgt_inv("$dir/db", .Build {
+                entry: "app",
+                out: "$dir/libcb.a",
+                kind: .StaticLib,
+                emit_header: .Some("$dir/cb.h"),
+                target: "x86_64-unknown-none",
+            }),
+            cb_root,
+        )?
+        assert bare_pkg.code == 0u8
+        assert std.sys.Fs.exists("$dir/libcb.a")?
+        assert std.sys.Fs.exists("$dir/cb.h")?
+        let header = tgt_read("$dir/cb.h")?
+        assert header.contains("uint64_t cb_add(uint64_t a, uint64_t b);")
+        assert !header.contains("blood_thread_enter")
+        assert !header.contains("blood_thread_leave")
+        assert !header.contains("blood_last_trap_code")
+        assert !header.contains("blood_last_trap_msg")
+        assert !header.contains("blood_cdylib_last_trap")
+
+        let exact = tgt_run(
+            tgt_inv("$dir/db", .Build {
+                entry: "app.cb_add",
+                out: "$dir/libcb-exact.a",
+                kind: .StaticLib,
+                target: "x86_64-unknown-none",
+            }),
+            cb_root,
+        )?
+        assert exact.code == 0u8
+
+        let linux_pkg = tgt_run(
+            tgt_inv("$dir/db", .Build {
+                entry: "app",
+                out: "$dir/libcb-linux.a",
+                kind: .StaticLib,
+                target: "x86_64-unknown-linux-gnu",
+            }),
+            cb_root,
+        )?
+        assert linux_pkg.code != 0u8 && linux_pkg.text.contains("no @export functions found")
+
+        let linux_exact = tgt_run(
+            tgt_inv("$dir/db", .Build {
+                entry: "app.cb_add",
+                out: "$dir/libcb-linux-exact.a",
+                kind: .StaticLib,
+                target: "x86_64-unknown-linux-gnu",
+            }),
+            cb_root,
+        )?
+        assert linux_exact.code != 0u8 && linux_exact.text.contains("signal_safe: true")
+
+        let empty_root = "$dir/empty_app"
+        tgt_app(empty_root, [("lib.blood", "namespace app;\npub fn helper(x: u64) -> u64 { x }\n")])?
+        let empty_res = tgt_run(
+            tgt_inv("$dir/db", .Build {
+                entry: "app",
+                out: "$dir/libempty.a",
+                kind: .StaticLib,
+                target: "x86_64-unknown-none",
+            }),
+            empty_root,
+        )?
+        assert empty_res.code != 0u8 && empty_res.text.contains("no @export or @c_fn(..., signal_safe: true) functions found")
+    }
+}

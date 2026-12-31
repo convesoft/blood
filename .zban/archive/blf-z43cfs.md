@@ -1,12 +1,13 @@
 ---
 title: Finalize freestanding ELF64 entry points, C ABI, and external-linker staticlib contract
-status: todo
+status: done
 type: task
 priority: high
 parent: blf-ze54ar
 blocked_by:
   - blf-f6t6ky
 created_at: 2026-12-30T22:50:26Z
+closed_at: 2026-12-31T12:04:39Z
 ---
 
 ## Motivation and intended outcome
@@ -80,3 +81,26 @@ Non-goals:
 ## Relevant Mara IDs
 
 - `GOAL-2`, `REQ-FREESTANDING-LINK-ABI`, `REQ-FREESTANDING-HOSTED-PARITY`, `ADR-5`, `ADR-6`
+
+
+## Implementation & verification summary
+
+- **Bare-only callback staticlib rooting (`compiler/drive/build/targets.blood`, `compiler/drive/qv2/artifacts.blood`):**
+  - Added `allow_signal_safe: bool = false` to `qv2_export_name`, `qv2_scope_exports_for`, `qv2_scope_exports`, `qv2_library_exact_scope`, `qv2_finish_library_scope`, `qv2_export_params`, and `qv2_export_symbols`, enabled strictly when `compiler.target_is_bare(llvm)` is true.
+  - Callback-only freestanding packages (containing exclusively `@c_fn(..., signal_safe: true)` callbacks, zero `@export`) and exact callback targets now build cleanly under `--target x86_64-unknown-none --emit staticlib` without requiring a dummy `@export` root.
+  - Hosted Linux/macOS/Windows/Wasm32 staticlib/cdylib rejection of callback-only packages and exact `signal_safe` targets remains unchanged (`REQ-FREESTANDING-HOSTED-PARITY`).
+- **Freestanding C11 `--emit-header` (`compiler/emit/cdylib_header.blood`, `compiler/drive/build/targets.blood`):**
+  - Bare targets omit the 5 hosted embedding-runtime hooks (`blood_thread_enter`, `blood_thread_leave`, `blood_last_trap_code`, `blood_last_trap_msg`, `blood_cdylib_last_trap`) alongside Wasm, and emit C11 prototypes for rooted `@c_fn(..., signal_safe: true)` callbacks on bare targets.
+- **Resolved design questions:**
+  - **Callback linkage/visibility:** `@c_fn(..., signal_safe: true)` keeps `hidden` (`STB_GLOBAL` + `STV_HIDDEN`) in ELF64 static archives, which works directly with `ld -r --gc-sections -u <cb>` and `ld -static --gc-sections --no-undefined -T <script>`.
+  - **Single `.o` vs `--emit staticlib`:** `--emit staticlib` (`.a` with `-ffunction-sections -fdata-sections`) serves both `ld -r --gc-sections -u <entry>` and `ld -static --gc-sections --no-undefined -T <script>` cleanly with section GC; no redundant `--emit obj` flag is needed (`AGENTS.md`: one canonical thing).
+  - **Hosted library hooks:** Omitted from bare runtime units (`bare.blood`) and bare `--emit-header` (`cdylib_header.blood`).
+  - **Memory intrinsics (`memcpy`, `memset`, `memmove`, `memcmp`):** Standard C11/LLVM `-ffreestanding` external-linker contract — consumers/kernels supply them (matching Bor's `boot/efi.c` / `ADR-NO-LIBEFI`), avoiding symbol collisions with kernel implementations and failing loudly under `--no-undefined` if omitted. Documented in `docs/targets.md`.
+- **Verification evidence:**
+  - `dev test -- compiler/drive/build/targets_tests.blood`: 26/26 passed; `dev test -- -k 'bare' compiler/emit/cdylib_header_tests.blood`: 1/1 passed.
+  - `dev checks`: passed (0 new lint findings across 5 files, `kaizen --strict` 23/23, 11/11 fork tests, 62/62 workspace tests, `zban check`, `mara project validate`).
+  - `dev build`: built `target/fork/blood` `0.0.28`, smoke test `ok`.
+  - Outside-judge (`target/fork/blood` + fork-matched `std-store` + `clang --target=x86_64-unknown-none -ffreestanding -mno-red-zone -mgeneral-regs-only -fno-stack-protector` + `ld`):
+    - `@export` package: freestanding C11 header syntax check OK (no host hooks), `ld -r --gc-sections` + `ld -static --gc-sections --no-undefined -T minimal.ld` OK (`unused_export` GC'd), SysV64 7-arg + `@repr(C)` struct ptr + 32-byte sret round-trip execution OK.
+    - Dedicated callback-only package (exclusively `@c_fn(..., signal_safe: true)`, zero `@export`): freestanding C11 header syntax check OK (declares `cb_only_entry`, no host hooks), `ld -r --gc-sections -u cb_only_entry` + `ld -static --gc-sections --no-undefined -T minimal.ld` OK (`cb_unused` GC'd), execution OK.
+    - Negative controls: missing `extern service` C symbol (`c_cb_sink`) fails under `ld --no-undefined` (`rc=1`), duplicate `@export("dup_sym")` fails at compile time (`rc=1`).
