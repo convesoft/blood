@@ -1635,3 +1635,28 @@ test "build refuses directory output paths before compiling" {
         assert std.sys.Fs.exists(bin_out)?
     }
 }
+
+test "K2 BLOOD_NATIVE_TARGET=none-x64 refuses --lto and --rt-prefix before probing linkers" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let saved = bp_save_env(["BLOOD_NATIVE_TARGET"])
+        defer { bp_restore_env(saved) }
+        blood.drive_core.host_setenv("BLOOD_NATIVE_TARGET", "none-x64")
+
+        let dir = std.os.temp_dir(sse_tmp(), "b2-bare-env-target")?
+        defer { std.os.remove_all(dir) ?? () }
+        let root = "$dir/app"
+        tgt_lib_app(root, ["b_add"], [("lib.blood", "namespace app;\n@export(\"b_add\") fn b_add(a: i64, b: i64) -> i64 { a + b }\n")])?
+
+        let lto_res = tgt_run(
+            tgt_inv("$dir/db", .Build { entry: "app", out: "$dir/liblto.a", kind: .StaticLib, lto: .Some(.Thin) }),
+            root,
+        )?
+        assert lto_res.code == 1u8 && lto_res.text.contains("--lto is not supported on bare target 'x86_64-unknown-none'")
+
+        let pfx_res = tgt_run(
+            tgt_inv("$dir/db", .Build { entry: "app", out: "$dir/libpfx.a", kind: .StaticLib, rt_prefix: "kern" }),
+            root,
+        )?
+        assert pfx_res.code == 1u8 && pfx_res.text.contains("--rt-prefix is not supported on bare target 'x86_64-unknown-none'")
+    }
+}

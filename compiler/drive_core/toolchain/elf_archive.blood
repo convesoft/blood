@@ -237,6 +237,12 @@ priv fn link_elf_static_archive(plan: LinkPlan, inputs: LinkInputs, cc_path: str
     }
     let pfx = rt_prefix_effective(plan.rt_prefix)
     let need_lto = staticlib_needs_lto_prelink(plan)
+    if plan.target.is_bare() {
+        let bare_lto: Option<LtoMode> = if need_lto { .Some(LtoMode.Thin) } else { .None }
+        if link_bare_build_knob_refusal(plan.target, bare_lto, pfx) is .Some((_, why)) {
+            fail LinkFault.Cc { at: "archive ${plan.out_path}", exit: 1u32, stderr: why }
+        }
+    }
     let lto_ld_opt: Option<str> = Option.None
     let oc_opt: Option<ElfObjcopy> = Option.None
     let ld_opt: Option<ElfPrelinkLd> = Option.None

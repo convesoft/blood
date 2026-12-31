@@ -134,6 +134,19 @@ pub fn link_bare_refusal(target: Target, kind: LinkKind) -> Option<str> {
     }
 }
 
+/// Refuses build knobs (`--lto thin|full`, `--rt-prefix`) that require a hosted ELF prelinker on
+/// bare targets. Returns `Some((flag, reason))` so CLI parsing and session execution share one rule.
+pub fn link_bare_build_knob_refusal(target: Target, lto: Option<LtoMode>, rt_prefix: str) -> Option<(str, str)> {
+    if !target.is_bare() { return .None }
+    if lto is .Some(mode) && !(mode is .Off) {
+        return .Some(("--lto", "--lto is not supported on bare target '${target.triple()}' (no bare ELF prelinker)"))
+    }
+    if rt_prefix_effective(rt_prefix) != "" {
+        return .Some(("--rt-prefix", "--rt-prefix is not supported on bare target '${target.triple()}' (requires hosted ELF prelink)"))
+    }
+    .None
+}
+
 /// Whether `target` emits WebAssembly (`compiler.ObjFormat.Wasm`), which links through `wasm-ld`
 /// alone: no C driver, no `-Wl,` prefix, no C library, no ELF section rules.
 pub fn link_is_wasm(target: Target) -> bool {

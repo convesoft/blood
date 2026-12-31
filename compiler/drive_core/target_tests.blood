@@ -149,14 +149,16 @@ test "every target's short name and canonical triple parse back to the same targ
     }
     assert NONE_X64.is_elf() && NONE_X64.is_bare() && !NONE_X64.is_linux() && !NONE_X64.is_apple() && !NONE_X64.is_windows() && !NONE_X64.is_wasm() && !NONE_X64.is_musl() && !NONE_X64.is_android()
     assert NONE_X64.triple() == "x86_64-unknown-none"
-    for bad in ["aarch64-unknown-none", "x86_64-apple-none", "x86_64-pc-none", "x86_64-redhat-none", "x86_64-unknown-none-gnu", "x86_64-unknown-linux-elf", "x86_64-none-none-elf", "x86_64-none-windows-msvc", "aarch64-none-darwin"] {
+    for bad in ["aarch64-unknown-none", "x86_64-apple-none", "x86_64-pc-none", "x86_64-redhat-none", "x86_64-unknown-none-gnu", "x86_64-unknown-linux-elf", "x86_64-none-none-elf", "x86_64-none-windows-msvc", "aarch64-none-darwin", "x86_64-elf-none-elf", "x86_64-elf-windows-msvc"] {
         assert !target_test_parses(bad)
     }
-    // Preserves Arm/GCC Linux triples that use `none` in the vendor slot.
+    // Preserves Linux vendor-slot triples using `none` or `elf`.
     assert Target.parse("aarch64-none-linux-gnu")? == LINUX_ARM64
     assert Target.parse("x86_64-none-linux-gnu")? == LINUX_X64
     assert Target.parse("aarch64-none-linux-musl")? == LINUX_ARM64_MUSL
     assert Target.parse("aarch64-none-linux")? == LINUX_ARM64
+    assert Target.parse("x86_64-elf-linux-gnu")? == LINUX_X64
+    assert Target.parse("aarch64-elf-linux")? == LINUX_ARM64
 }
 
 @budget(max_heap_allocs: 0)

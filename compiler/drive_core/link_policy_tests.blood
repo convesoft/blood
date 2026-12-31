@@ -2284,6 +2284,12 @@ test "drive test_runner: bare ELF targets allow only static archives and name no
     for kind in [LinkKind.Executable, LinkKind.HostExport, LinkKind.Dylib, LinkKind.CDylib, LinkKind.StaticLib] {
         assert link_bare_refusal(LINUX_X64, kind) is .None
     }
+    assert link_bare_build_knob_refusal(NONE_X64, .None, "") is .None
+    assert link_bare_build_knob_refusal(NONE_X64, .Some(.Off), "") is .None
+    assert link_bare_build_knob_refusal(NONE_X64, .Some(.Thin), "") is .Some(("--lto", _))
+    assert link_bare_build_knob_refusal(NONE_X64, .Some(.Full), "") is .Some(("--lto", _))
+    assert link_bare_build_knob_refusal(NONE_X64, .None, "kern") is .Some(("--rt-prefix", _))
+    assert link_bare_build_knob_refusal(LINUX_X64, .Some(.Thin), "kern") is .None
     let argv = link_argv(
         LinkPlan { objects: ["/o/a.o"], out_path: "out/app", purpose: EmitPurpose.Release, target: NONE_X64 },
         LinkInputs {},

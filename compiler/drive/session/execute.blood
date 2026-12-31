@@ -724,7 +724,7 @@ priv fn qv2_run_in_resident_body(raw_inv: CliInvocation, root: str, mut lib: Que
     let db = inv.db.clone()
     let branch = inv.branch.clone()
     // An IR seed needs a valid target and SDK, but never asks the host linker for an image.
-    if cmd is .Build { kind, out, emit_header, emit_ir, .. } {
+    if cmd is .Build { kind, out, emit_header, emit_ir, lto, rt_prefix, .. } {
         let triple = qv2_target_triple(cmd)
         // Refuse an invalid output path or target before build-product reuse or compilation.
         let refusal = if emit_ir {
@@ -744,6 +744,9 @@ priv fn qv2_run_in_resident_body(raw_inv: CliInvocation, root: str, mut lib: Que
             .Err(blood.drive_core.TargetInvalid.Unrecognized { text }) => {
                 return qv2_host_refused(HostRefusal { text: blood.drive_core.unrecognized_target_message(text) }, fmt, 1u8)
             }
+        }
+        if !emit_ir && blood.drive_core.link_bare_build_knob_refusal(pt, lto, rt_prefix) is .Some((_, why)) {
+            return qv2_host_refused(HostRefusal { text: why }, fmt, 1u8)
         }
         if blood.drive_core.link_is_apple_app(pt) && blood.drive_core.apple_sdk_path(pt) is Option.None {
             return qv2_host_refused(HostRefusal { text: blood.drive_core.apple_sdk_missing_message(pt) }, fmt, 1u8)

@@ -1019,7 +1019,7 @@ priv fn parse_triple_checked(name: str) -> Result<TargetSpec, AppleTripleRejecti
             }
             .None => {
                 if triple_vendor_is_distro(parts[1])
-                    || (parts[1] == "none" && triple_os_named(parts[2]) is .Some(.Linux))
+                    || ((parts[1] == "none" || parts[1] == "elf") && triple_os_named(parts[2]) is .Some(.Linux))
                 {
                     vendor = ParsedVendor.Distro
                     os_part = parts[2].clone()
@@ -1043,7 +1043,7 @@ priv fn parse_triple_checked(name: str) -> Result<TargetSpec, AppleTripleRejecti
     } else {
         if triple_vendor_named(parts[1]) is .Some(v) {
             vendor = v
-        } else if triple_vendor_is_distro(parts[1]) || parts[1] == "none" {
+        } else if triple_vendor_is_distro(parts[1]) || parts[1] == "none" || parts[1] == "elf" {
             vendor = ParsedVendor.Distro
         } else {
             return .Err(.Unrecognized)
