@@ -214,6 +214,27 @@ pub fn patch_bor_makefile_for_freestanding(makefile_text: str) -> Result<(str, s
     .Ok((patched, "replaced `BLOOD_CPU=-mgeneral-regs-only blood build $$(@F:.a=) --release --emit staticlib -o $$@` with `blood build $$(@F:.a=) --target x86_64-unknown-none --release --emit staticlib -o $$@`"))
 }
 
+/// POSIX-safe single-quoted shell word escaping embedded single quotes as `'\''`.
+pub fn shell_quote_arg(s: str) -> str {
+    let out: str = "'"
+    for i in 0u64..s.len() {
+        let b: u8 = s.byte(i)
+        if b == '\'' {
+            out.push("'\\''")
+        } else {
+            out.push(s[i..(i + 1u64)])
+        }
+    }
+    out.push("'")
+    out
+}
+
+/// Builds a POSIX-safe replay command preserving Bor path, revision, and dev/release variant.
+pub fn format_krona_replay_command(bor_dir: str, bor_rev: str, release: bool) -> str {
+    let replay_task: str = if release { "dev verify krona-release" } else { "dev verify krona" }
+    "BLOOD_BOR_DIR=${shell_quote_arg(bor_dir)} BLOOD_BOR_REV=${shell_quote_arg(bor_rev)} ${replay_task}"
+}
+
 /// Formats the structured adoption handoff record required by `docs/fork/freestanding.mara.md`.
 pub fn format_krona_handoff_record(rec: KronaHandoffRecord) -> str {
     let out: str = "\n=== Krona Downstream Verification & Adoption Handoff Record ===\n"
@@ -417,19 +438,33 @@ priv fn cmd_verify_krona(root: str, cache_root: str, args: [str]) -> Result<u8, 
     }
 
     // Provenance negative control 2: under an unavailable workspace `toolchain: "9.9.9"` pin,
-    // a dispatch-sensitive command (`blood guide upgrading`) MUST fail without `BLOOD_TOOLCHAIN=local`
-    // and MUST succeed with `BLOOD_TOOLCHAIN=local`, proving our override actually suppresses dispatch.
+    // a dispatch-sensitive command (`blood check`) MUST fail without `BLOOD_TOOLCHAIN=local`
+    // (with `BLOOD_TOOLCHAIN_ACTIVE` cleared and `BLOOD_TOOLCHAIN_AUTO=0`) and MUST succeed with
+    // `BLOOD_TOOLCHAIN=local`, proving our override actually suppresses toolchain dispatch.
     let pin_dir: str = "${scratch}/pin-check"
     let _ = mkdir_strict(pin_dir)?
-    let _ = write_file_strict("${pin_dir}/workspace.blood", "Workspace { members: [], toolchain: \"9.9.9\" }\n")?
+    let _ = write_file_strict("${pin_dir}/workspace.blood", "Workspace { members: [\".\"], toolchain: \"9.9.9\" }\n")?
+    let _ = write_file_strict("${pin_dir}/package.blood", "Package { name: \"pincheck\" }\n")?
+    let _ = write_file_strict("${pin_dir}/lib.blood", "namespace pincheck\npub fn ok() -> u64 { 1u64 }\n")?
+    let pin_db: str = "${scratch}/pin-db"
     let _ = must_fail(
         "unpinned workspace dispatch negative control",
-        run_with_env_capture(["-u", "BLOOD_TOOLCHAIN", "PATH=${isolated_path}"], "blood", ["guide", "upgrading"], pin_dir)?,
+        run_with_env_capture(
+            ["-u", "BLOOD_TOOLCHAIN", "-u", "BLOOD_TOOLCHAIN_ACTIVE", "BLOOD_TOOLCHAIN_AUTO=0", "BLOOD_STD_STORE=0", "PATH=${isolated_path}"],
+            "blood",
+            ["check", "--db", pin_db.clone()],
+            pin_dir,
+        )?,
         "9.9.9",
     )?
     let _ = must_ok(
         "BLOOD_TOOLCHAIN=local pin control",
-        run_with_env_capture(["BLOOD_TOOLCHAIN=local", "PATH=${isolated_path}"], "blood", ["guide", "upgrading"], pin_dir)?,
+        run_with_env_capture(
+            ["-u", "BLOOD_TOOLCHAIN_ACTIVE", "BLOOD_TOOLCHAIN_AUTO=0", "BLOOD_TOOLCHAIN=local", "BLOOD_STD_STORE=0", "PATH=${isolated_path}"],
+            "blood",
+            ["check", "--db", pin_db],
+            pin_dir,
+        )?,
     )?
     let isolation_verdict: str = "PASS (BLOOD_TOOLCHAIN=local; which blood -> ${cand_blood}; empty-bin PATH control + two-sided 9.9.9 workspace-pin dispatch control verified)"
     std.sys.Stdio.eprintln("verify krona: [PASS] compiler provenance, PATH isolation, and toolchain-pin negative controls")
@@ -504,8 +539,7 @@ priv fn cmd_verify_krona(root: str, cache_root: str, args: [str]) -> Result<u8, 
     }
     let clean_note: str = if bor_status_after.len() == 0u64 { "PASS (git status clean and HEAD unchanged before and after)" } else { "PASS (git status and HEAD unchanged before and after)" }
 
-    let replay_task: str = if cfg.release { "dev verify krona-release" } else { "dev verify krona" }
-    let replay: str = "BLOOD_BOR_DIR='${bor_src}' BLOOD_BOR_REV='${bor_tested_sha}' ${replay_task}"
+    let replay: str = format_krona_replay_command(bor_src, bor_tested_sha, cfg.release)
     let record: str = format_krona_handoff_record(KronaHandoffRecord {
         blood_sha,
         blood_dirty: prov.dirty,

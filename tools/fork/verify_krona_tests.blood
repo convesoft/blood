@@ -82,6 +82,11 @@ test "parse_build_provenance, count_make_check_scripts, and format_krona_handoff
     let mk_out: str = "python3 -B tools/check.py build/esp/EFI/BOOT/BOOTX64.EFI\nPASS\npython3 -B tools/traps.py build/esp/EFI/BOOT/BOOTX64.EFI\npython3 -B tools/uxn_check.py\n"
     assert count_make_check_scripts(mk_out) == 3u64
 
+    assert format_krona_replay_command("/work/O'Brien/bor", "deadbeef", true)
+        == "BLOOD_BOR_DIR='/work/O'\\''Brien/bor' BLOOD_BOR_REV='deadbeef' dev verify krona-release"
+    assert format_krona_replay_command("/work/bor", "deadbeef", false)
+        == "BLOOD_BOR_DIR='/work/bor' BLOOD_BOR_REV='deadbeef' dev verify krona"
+
     let text: str = format_krona_handoff_record(KronaHandoffRecord {
         blood_sha: sha40.clone(),
         blood_dirty: "0",
