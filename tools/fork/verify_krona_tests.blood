@@ -36,18 +36,35 @@ build/krona.a build/compat.a: | build
     }
     assert patched_ok
 
-    // Adopted Bor Makefile (`tools/blood` with `--target x86_64-unknown-none`) rewrites to isolated `blood`.
-    let adopted: str = """
+    // Adopted Bor Makefile with all three `tools/blood build` recipes (`krona.a`/`compat.a`,
+    // `checks.a`, and `dev/krona.a`) rewrites every recipe to isolated candidate `blood`.
+    let adopted_multi: str = """
 build/krona.a build/compat.a: | build
 \ttools/blood build $$(@F:.a=) --release --target x86_64-unknown-none --emit staticlib -o $$@
+build/checks.a: | build/compat.a
+\ttools/blood build checks --release --target x86_64-unknown-none --emit staticlib -o $$@
+build/dev/krona.a: | build/checks.a
+\tmkdir -p $$(@D)
+\ttools/blood build krona --dev --target x86_64-unknown-none --emit staticlib -o $$@
 """
-    assert match patch_bor_makefile_for_freestanding(adopted) {
+    assert match patch_bor_makefile_for_freestanding(adopted_multi) {
         .Ok((text, note)) =>
             text.contains("\tblood build $$(@F:.a=) --release --target x86_64-unknown-none --emit staticlib -o $$@")
+                && text.contains("\tblood build checks --release --target x86_64-unknown-none --emit staticlib -o $$@")
+                && text.contains("\tblood build krona --dev --target x86_64-unknown-none --emit staticlib -o $$@")
                 && !text.contains("tools/blood")
-                && note.contains("isolated candidate `blood`"),
+                && note.contains("replaced 3 `tools/blood build` recipe(s)"),
         .Err(_) => false,
     }
+
+    // Leftover non-build `tools/blood` invocation fails closed so compilers can never mix.
+    let leftover_wrapper: str = """
+build/krona.a: | build
+\ttools/blood build krona --release --target x86_64-unknown-none --emit staticlib -o $$@
+check:
+\ttools/blood check
+"""
+    assert patch_bor_makefile_for_freestanding(leftover_wrapper) is .Err(_)
 
     // Already-migrated Bor Makefile passes with a no-op note.
     let migrated: str = """

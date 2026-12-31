@@ -198,19 +198,21 @@ pub fn rt_bounds_trap(mut out: str, mut fe: FnEmitter) {
 }
 
 /// Lowers a slice/buffer/string raw-parts or `volatile_zero_slice` bounds failure:
-/// on bare-metal targets routes through [[rt_bounds_trap]] (declaring
-/// `@__blood_trap_bounds_check` when not `signal_safe` so ordinary functions keep a named,
-/// `nomerge` trap site with `!dbg`), while hosted and Wasm32 keep inline `@llvm.trap()`.
+/// on bare-metal targets emits a named `nomerge` `@__blood_trap_bounds_check(ptr null) #1` call
+/// (or [[BARE_SIGNAL_TRAP_IR]] when `signal_safe`), always trapping regardless of `BoundsPolicy`
+/// just like hosted and Wasm32's inline [[SIGNAL_TRAP_IR]].
 pub fn push_bare_bounds_or_inline_trap(mut out: str, mut fe: FnEmitter) {
     if target_is_bare(fe.target) {
-        if !fe.signal_safe {
+        if fe.signal_safe {
+            emit_ir0(mut out, fe, BARE_SIGNAL_TRAP_IR, 0)
+        } else {
             let sym = "@__blood_trap_bounds_check"
             let vis = rt_visibility(fe.rt_mode)
             fe.traps.sites.push(decl_row(sym, "declare ${vis}void ${sym}(ptr) cold noreturn noinline nounwind"))
+            emit_ir0(mut out, fe, "  call void @__blood_trap_bounds_check(ptr null) #1\n  unreachable\n", 0)
         }
-        rt_bounds_trap(mut out, mut fe)
     } else {
-        emit_ir0(mut out, fe, "  call void @llvm.trap()\n  unreachable\n", 0)
+        emit_ir0(mut out, fe, SIGNAL_TRAP_IR, 0)
     }
 }
 

@@ -1,0 +1,569 @@
+/// Group 6 of `dev verify freestanding`: bare `x86_64-unknown-none` trap diagnostics
+/// (`REQ-FREESTANDING-TRAP-DIAG`) — `nomerge` distinct trap sites, named `__blood_trap_*` stubs
+/// with bounds register operands, and zero-loaded-byte non-ALLOC DWARF source lines under `--symbols`.
+namespace blood_fork
+
+/// Audits `readelf -W -S` output on a bare `x86_64-unknown-none` archive or ELF object:
+/// rejects any `.eh_frame` section (zero ALLOC unwind bloat), rejects any ALLOC `.debug_*`
+/// section, rejects any `.debug_*` section outside the seven documented DWARF sections
+/// (`.debug_abbrev`, `.debug_frame`, `.debug_info`, `.debug_line`, `.debug_loc`,
+/// `.debug_ranges`, `.debug_str`), and returns the unique `.debug_*` section names seen.
+/// @mara verifies REQ-FREESTANDING-TRAP-DIAG
+pub fn audit_bare_debug_sections(readelf_s: str) -> Result<Vec<str>, str> {
+    let allowed_debug: [str; 7] = [
+        ".debug_abbrev", ".debug_frame", ".debug_info", ".debug_line",
+        ".debug_loc", ".debug_ranges", ".debug_str",
+    ]
+    let seen: Vec<str> = []
+    for raw in readelf_s.split("\n") {
+        let rb: u64 = try {
+            std.text.find(raw, "] ")?
+        } catch {
+            NotFound {} => continue,
+        }
+        let rest: str = std.text.trim(raw[(rb + 2u64)..raw.len()])
+        let toks: Vec<str> = []
+        for tok in rest.split(" ") {
+            let t: str = std.text.trim(tok)
+            if t.len() > 0u64 { toks.push(t) }
+        }
+        if toks.len() < 9u64 { continue }
+        let name: str = toks[0u64].clone()
+        let flags: str = if toks.len() >= 10u64 { toks[6u64].clone() } else { "" }
+        if name == ".eh_frame" || name == ".rela.eh_frame" {
+            return .Err("bare ELF emitted forbidden unwind section: ${name} (flags='${flags}')")
+        }
+        if name.starts_with(".debug_") {
+            if flags.contains("A") {
+                return .Err("bare DWARF section ${name} must be non-ALLOC (flags='${flags}')")
+            }
+            let ok: bool = for a in allowed_debug {
+                if a == name { break true }
+            } else { false }
+            if !ok {
+                return .Err("unexpected bare DWARF section: ${name}")
+            }
+            if !seen.contains(name) {
+                seen.push(name)
+            }
+        } else if name.starts_with(".rela.debug_") {
+            let base: str = name[5u64..name.len()].clone()
+            let ok: bool = for a in allowed_debug {
+                if a == base { break true }
+            } else { false }
+            if !ok {
+                return .Err("unexpected bare DWARF relocation section: ${name}")
+            }
+        }
+    }
+    .Ok(seen)
+}
+
+/// Enumerates unique `.rodata` and `.rodata.*` section names reported by `readelf -W -S`
+/// so each real section can be inspected with `objdump -s -j <exact_name>` without globbing.
+/// @mara verifies REQ-FREESTANDING-TRAP-DIAG
+pub fn extract_rodata_sections(readelf_s: str) -> Vec<str> {
+    let seen: Vec<str> = []
+    for raw in readelf_s.split("\n") {
+        let rb: u64 = try {
+            std.text.find(raw, "] ")?
+        } catch {
+            NotFound {} => continue,
+        }
+        let rest: str = std.text.trim(raw[(rb + 2u64)..raw.len()])
+        let toks: Vec<str> = []
+        for tok in rest.split(" ") {
+            let t: str = std.text.trim(tok)
+            if t.len() > 0u64 { toks.push(t) }
+        }
+        if toks.len() < 9u64 { continue }
+        let name: str = toks[0u64].clone()
+        if (name == ".rodata" || name.starts_with(".rodata.")) && !seen.contains(name) {
+            seen.push(name)
+        }
+    }
+    seen
+}
+
+/// True when `addr2line -f -i -s` output contains an exact function symbol line `want_sym`.
+/// @mara verifies REQ-FREESTANDING-TRAP-DIAG
+pub fn addr2line_has_exact_symbol(a2l_out: str, want_sym: str) -> bool {
+    for raw in a2l_out.split("\n") {
+        if std.text.trim(raw) == want_sym {
+            return true
+        }
+    }
+    false
+}
+
+/// True when `addr2line -f -i -s` output contains an exact `file:line` entry `want_line`
+/// (either alone on the line or followed by `" ("` for a DWARF discriminator), preventing
+/// prefix false matches such as `lib.blood:6` matching `lib.blood:60`.
+/// @mara verifies REQ-FREESTANDING-TRAP-DIAG
+pub fn addr2line_has_exact_line(a2l_out: str, want_line: str) -> bool {
+    let with_disc: str = "${want_line} ("
+    for raw in a2l_out.split("\n") {
+        let line: str = std.text.trim(raw)
+        if line == want_line || line.starts_with(with_disc) {
+            return true
+        }
+    }
+    false
+}
+
+/// Counts distinct instruction offsets in `objdump -d --no-show-raw-insn` output whose
+/// instruction calls `<target_sym>` (or contains `call` targeting `target_sym` in a relocation).
+/// @mara verifies REQ-FREESTANDING-TRAP-DIAG
+pub fn count_symbol_call_sites(disasm: str, target_sym: str) -> u64 {
+    let offsets: Vec<str> = []
+    let lines: Vec<str> = disasm.split("\n")
+    let last_call_off: str = ""
+    for raw in lines {
+        let sep_opt: Option<u64> = try {
+            .Some(std.text.find(raw, ":\t")?)
+        } catch {
+            NotFound {} => .None,
+        }
+        if sep_opt is .Some(sep) {
+            let off: str = std.text.trim(raw[0u64..sep])
+            let insn: str = std.text.trim(raw[(sep + 2u64)..raw.len()])
+            if insn.starts_with("call") {
+                last_call_off = off.clone()
+                if insn.contains("<${target_sym}>") && !offsets.contains(off) {
+                    offsets.push(off)
+                }
+            } else {
+                last_call_off = ""
+            }
+        } else if last_call_off.len() > 0u64 {
+            // Relocatable objects (`objdump -d -r`) print `R_X86_64_PLT32 <sym>-0x4` on the next line.
+            let t: str = std.text.trim(raw)
+            let hit: bool = t.contains("\t${target_sym}-") || t.contains(" ${target_sym}-")
+                || t.contains("\t${target_sym}+") || t.contains(" ${target_sym}+")
+                || t.ends_with("\t${target_sym}") || t.ends_with(" ${target_sym}")
+            if hit && !offsets.contains(last_call_off) {
+                offsets.push(last_call_off.clone())
+            }
+        }
+    }
+    offsets.len()
+}
+
+priv struct DiagCase {
+    pub name: str,
+    pub want_stub: Option<str>,
+    pub want_lines: Vec<str>,
+    pub use_rip_for_line: bool,
+    pub want_rsi: Option<str>,
+    pub want_rdx: Option<str>,
+}
+
+priv fn find_diag_case(cases: [DiagCase], name: str) -> Option<u64> {
+    for i in 0u64..cases.len() {
+        if cases[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+/// Group 6: Trap diagnostics (`REQ-FREESTANDING-TRAP-DIAG`) — `nomerge` distinct trap sites
+/// (bounds with constant length + `%rsi`/`%rdx` operands, overflow, inlined helpers, raw-parts /
+/// `volatile_zero_slice`, closure thunks, and `signal_safe` `ud2` sites) and zero-loaded-byte
+/// non-ALLOC DWARF source-line resolution under `--symbols` (with zero `.eh_frame`, enumerated
+/// `.rodata*` inspection, and a no-`--symbols` negative control).
+/// @mara verifies REQ-FREESTANDING-TRAP-DIAG
+priv fn verify_group_trap_diagnostics(ctx: VerifyCtx) -> Result<bool, str> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let scratch: str = ctx.scratch
+    let cc: str = ctx.cc
+    let pkg: str = "${scratch}/diagpkg"
+    let _ = mkdir_strict("${pkg}/src")?
+    let _ = write_file_strict("${pkg}/package.blood", """
+Package {
+    name: "diagpkg"
+    src: "src"
+    ffi: Ffi {
+        symbols: [
+            "d_two_bounds", "d_two_ovf", "d_inlined_ovf", "d_two_vzero",
+            "d_closure_trap", "d_sig_two", "d_req", "d_ens", "d_div", "d_assert"
+        ]
+    }
+}
+""")?
+    // Line numbers in `src/lib.blood` are verified with exact `addr2line` matching below.
+    let _ = write_file_strict("${pkg}/src/lib.blood", """
+namespace diagpkg;
+
+@export("d_two_bounds")
+pub fn d_two_bounds(i: u64, j: u64) -> u64 {
+    let arr: [u64; 4] = [10u64, 20u64, 30u64, 40u64]
+    let a = arr[i]
+    let b = arr[j]
+    a + b
+}
+
+@export("d_two_ovf")
+pub fn d_two_ovf(a: u64, b: u64, c: u64) -> u64 {
+    let s = a + b
+    s + c
+}
+
+@inline
+fn add_inline(x: u64, y: u64) -> u64 {
+    x + y
+}
+
+@export("d_inlined_ovf")
+pub fn d_inlined_ovf(a: u64, b: u64) -> u64 {
+    add_inline(a, b)
+}
+
+@export("d_two_vzero")
+pub fn d_two_vzero(mut a: [u64], mut b: [u64]) {
+    // Delegate to @inline(never) helper so -O2 retains both inner checks in libdiag_sym.a.
+    vzero_helper(mut a, mut b)
+}
+
+@inline(never)
+fn apply_u64(v: u64, f: u64 -> u64) -> u64 {
+    f(v)
+}
+
+@export("d_closure_trap")
+pub fn d_closure_trap(a: [u64], x: u64) -> u64 {
+    apply_u64(x) { v =>
+        a[v] / v
+    }
+}
+
+@c_fn("d_sig_two", signal_safe: true)
+pub fn d_sig_two(i: u64, j: u64) -> u64 {
+    let arr: [u64; 4] = [1u64, 2u64, 3u64, 4u64]
+    let a = arr[i]
+    let b = arr[j]
+    a ^ b
+}
+
+@inline(never)
+fn req_fn(x: u64) -> u64 requires x > 0u64 { x + 1u64 }
+
+@inline(never)
+fn ens_fn(x: u64) -> u64 ensures { r => r > 10u64 } { x }
+
+@export("d_req")
+pub fn d_req(x: u64) -> u64 {
+    req_fn(x)
+}
+
+@export("d_ens")
+pub fn d_ens(x: u64) -> u64 {
+    ens_fn(x)
+}
+
+@export("d_div")
+pub fn d_div(a: u64, b: u64) -> u64 {
+    a / b
+}
+
+@export("d_assert")
+pub fn d_assert(x: u64) -> u64 {
+    assert x > 0u64
+    x
+}
+
+@inline(never)
+fn vzero_helper(mut a: [u64], mut b: [u64]) {
+    std.mem.volatile_zero_slice(mut a)
+    std.mem.volatile_zero_slice(mut b)
+}
+
+pub fn d_ir_probe() {
+    let a: [u64; 2] = [1u64, 2u64]
+    let b: [u64; 2] = [3u64, 4u64]
+    vzero_helper(mut a, mut b)
+}
+""")?
+    let sym_a: str = "${scratch}/libdiag_sym.a"
+    let nosym_a: str = "${scratch}/libdiag_nosym.a"
+    let diag_h: str = "${scratch}/diag.h"
+    let diag_ir_dir: str = "${scratch}/diag_ir"
+
+    let _ = must_ok("build diagpkg --symbols", run_blood_bare(ctx, [
+        "build", "--release", "--symbols", "--target", "x86_64-unknown-none", "--emit", "staticlib",
+        "--emit-header", diag_h.clone(), "--db", "${scratch}/db_diag", "diagpkg", "-o", sym_a.clone(),
+    ], pkg)?)?
+    let _ = must_ok("build diagpkg plain", run_blood_bare(ctx, [
+        "build", "--release", "--target", "x86_64-unknown-none", "--emit", "staticlib",
+        "--db", "${scratch}/db_diag", "diagpkg", "-o", nosym_a.clone(),
+    ], pkg)?)?
+    let _ = must_ok("emit diagpkg d_ir_probe IR", run_blood_bare(ctx, [
+        "build", "--release", "--target", "x86_64-unknown-none", "--emit", "ir",
+        "--db", "${scratch}/db_diag", "diagpkg.d_ir_probe", "-o", diag_ir_dir.clone(),
+    ], pkg)?)?
+
+    // 1. Disassembly clean + IR checks + compiled object check for `volatile_zero_slice`:
+    //    `nomerge` on `#1`, TWO named `@__blood_trap_bounds_check(ptr null) #1` calls in IR
+    //    AND TWO distinct call sites in compiled object disassembly of `d_two_vzero`.
+    let _ = require_clean_disasm("diagpkg --symbols archive", sym_a)?
+    let ls_diag_ir: str = must_ok("ls diag_ir", run_capture("ls", [diag_ir_dir.clone()], "")?)?
+    let saw_nomerge: bool = false
+    let vzero_ir_calls: u64 = 0u64
+    for entry in ls_diag_ir.split("\n") {
+        let name: str = std.text.trim(entry)
+        if !name.ends_with(".ll") { continue }
+        let ir_text: str = read_file_strict("${diag_ir_dir}/${name}")?
+        let ir_errs: Vec<str> = audit_bare_ir(ir_text)
+        if ir_errs.len() > 0u64 {
+            return .Err("diagpkg bare IR shard ${name} failed audit: ${ir_errs[0u64]}")
+        }
+        if ir_text.contains("attributes #1 = { cold noreturn nounwind nomerge noredzone") {
+            saw_nomerge = true
+        }
+        if ir_text.contains("vzero_helper") {
+            vzero_ir_calls += std.text.count(ir_text, "call void @__blood_trap_bounds_check(ptr null) #1")
+            if ir_text.contains("call void @llvm.trap()") {
+                return .Err("vzero_helper unexpectedly emitted inline @llvm.trap() instead of named bounds trap")
+            }
+        }
+    }
+    if !saw_nomerge {
+        return .Err("diagpkg bare IR missing `nomerge` on `attributes #1`")
+    }
+    if vzero_ir_calls != 2u64 {
+        return .Err("vzero_helper IR expected 2 named `@__blood_trap_bounds_check(ptr null) #1` calls, found ${vzero_ir_calls}")
+    }
+    let sym_dis_r: str = must_ok("objdump -d -r libdiag_sym.a", run_capture("objdump", ["-d", "-r", "--no-show-raw-insn", sym_a.clone()], "")?)?
+    let vzero_dis: str = extract_disasm_for_symbol_substr(sym_dis_r, "vzero_helper")
+    if vzero_dis.len() == 0u64 {
+        return .Err("could not locate vzero_helper disassembly in libdiag_sym.a")
+    }
+    let vzero_obj_calls: u64 = count_symbol_call_sites(vzero_dis, "__blood_trap_bounds_check")
+    if vzero_obj_calls != 2u64 {
+        return .Err("compiled vzero_helper object expected 2 distinct __blood_trap_bounds_check call sites after -O2, found ${vzero_obj_calls}:\n${vzero_dis}")
+    }
+
+    // 2. Section & blame audit: zero `.eh_frame`, ONLY the 7 non-ALLOC `.debug_*` sections under
+    //    `--symbols`, zero `.debug_*` without `--symbols`, zero `.site_*` / per-fn `.fn_*`,
+    //    and inspect EVERY real `.rodata`/`.rodata.*` section enumerated from `readelf -W -S`.
+    let sec_sym: str = must_ok("readelf -W -S libdiag_sym.a", run_capture("readelf", ["-W", "-S", sym_a.clone()], "")?)?
+    let dbg_sym: Vec<str> = audit_bare_debug_sections(sec_sym)?
+    if !dbg_sym.contains(".debug_info") || !dbg_sym.contains(".debug_line") {
+        return .Err("libdiag_sym.a missing required .debug_info / .debug_line sections")
+    }
+    let sec_nosym: str = must_ok("readelf -W -S libdiag_nosym.a", run_capture("readelf", ["-W", "-S", nosym_a.clone()], "")?)?
+    let dbg_nosym: Vec<str> = audit_bare_debug_sections(sec_nosym)?
+    if dbg_nosym.len() != 0u64 {
+        return .Err("plain build without --symbols unexpectedly emitted DWARF section: ${dbg_nosym[0u64]}")
+    }
+    let nm_sym: str = must_ok("nm libdiag_sym.a", run_capture("nm", [sym_a.clone()], "")?)?
+    if nm_sym.contains(".site_") {
+        return .Err("libdiag_sym.a leaked blame site symbol (.site_*)")
+    }
+    if std.text.count(nm_sym, ".fn_") != std.text.count(nm_sym, ".fn_anon") {
+        return .Err("libdiag_sym.a leaked per-function blame symbol (.fn_* other than .fn_anon)")
+    }
+    let rodata_secs: Vec<str> = extract_rodata_sections(sec_sym)
+    for rsec in rodata_secs {
+        let dump: str = must_ok("objdump -s -j ${rsec} libdiag_sym.a", run_capture("objdump", ["-s", "-j", rsec.clone(), sym_a.clone()], "")?)?
+        if dump.contains("lib.blood") || dump.contains("diagpkg") {
+            return .Err("libdiag_sym.a section ${rsec} leaked source path into loaded .rodata")
+        }
+    }
+
+    // 3. Hardware `SIGILL` runtime harness: captures `(RIP, *(uint64_t*)RSP - 1, RSI, RDX)`
+    //    for all 14 trap cases and verifies exact `addr2line -f -i -s` symbols/lines + distinctness.
+    let _ = write_file_strict("${scratch}/diag_driver.c", """
+#define _GNU_SOURCE
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/wait.h>
+#include <ucontext.h>
+#include <unistd.h>
+#include "diag.h"
+
+struct trap_rec {
+    uint64_t rip;
+    uint64_t call_site;
+    uint64_t rsi;
+    uint64_t rdx;
+};
+
+static int g_fd = -1;
+
+static void on_sigill(int sig, siginfo_t *info, void *uctx) {
+    (void)sig;
+    (void)info;
+    ucontext_t *uc = (ucontext_t *)uctx;
+    struct trap_rec r;
+    r.rip = (uint64_t)uc->uc_mcontext.gregs[REG_RIP];
+    uint64_t rsp = (uint64_t)uc->uc_mcontext.gregs[REG_RSP];
+    r.call_site = (*(uint64_t *)rsp) - 1ULL;
+    r.rsi = (uint64_t)uc->uc_mcontext.gregs[REG_RSI];
+    r.rdx = (uint64_t)uc->uc_mcontext.gregs[REG_RDX];
+    ssize_t n = write(g_fd, &r, sizeof(r));
+    (void)n;
+    _exit(42);
+}
+
+static void run_case(const char *name, void (*fn)(void)) {
+    int p[2];
+    if (pipe(p) != 0) _exit(90);
+    pid_t pid = fork();
+    if (pid == 0) {
+        close(p[0]);
+        g_fd = p[1];
+        struct sigaction sa;
+        for (size_t i = 0; i < sizeof(sa); i++) ((unsigned char *)&sa)[i] = 0;
+        sa.sa_sigaction = on_sigill;
+        sa.sa_flags = SA_SIGINFO;
+        sigaction(SIGILL, &sa, NULL);
+        fn();
+        _exit(0);
+    }
+    close(p[1]);
+    struct trap_rec r = {0, 0, 0, 0};
+    ssize_t got = read(p[0], &r, sizeof(r));
+    close(p[0]);
+    int st = 0;
+    waitpid(pid, &st, 0);
+    if (!WIFEXITED(st) || WEXITSTATUS(st) != 42 || got != (ssize_t)sizeof(r)) {
+        fprintf(stderr, "case %s did not trap via SIGILL (st=%d got=%zd)\\n", name, st, got);
+        _exit(91);
+    }
+    printf("%s 0x%lx 0x%lx %lu %lu\\n", name,
+           (unsigned long)r.rip, (unsigned long)r.call_site,
+           (unsigned long)r.rsi, (unsigned long)r.rdx);
+}
+
+static uint64_t g_buf[4] = { 10, 20, 30, 40 };
+static void c_bounds_a(void) { (void)d_two_bounds(9, 1); }
+static void c_bounds_b(void) { (void)d_two_bounds(1, 7); }
+static void c_ovf_a(void) { (void)d_two_ovf(UINT64_MAX, 1, 0); }
+static void c_ovf_b(void) { (void)d_two_ovf(1, 2, UINT64_MAX); }
+static void c_inl_ovf(void) { (void)d_inlined_ovf(UINT64_MAX, 1); }
+static void c_exp_null(void) { d_two_vzero(NULL, 1, g_buf, 1); }
+static void c_clo_div(void) { (void)d_closure_trap(g_buf, 1, 0); }
+static void c_clo_oob(void) { (void)d_closure_trap(g_buf, 1, 5); }
+static void c_sig_a(void) { (void)d_sig_two(9, 1); }
+static void c_sig_b(void) { (void)d_sig_two(1, 7); }
+static void c_req(void) { (void)d_req(0); }
+static void c_ens(void) { (void)d_ens(5); }
+static void c_div(void) { (void)d_div(10, 0); }
+static void c_ast(void) { (void)d_assert(0); }
+
+int main(void) {
+    run_case("bounds_a", c_bounds_a);
+    run_case("bounds_b", c_bounds_b);
+    run_case("ovf_a", c_ovf_a);
+    run_case("ovf_b", c_ovf_b);
+    run_case("inl_ovf", c_inl_ovf);
+    run_case("exp_null", c_exp_null);
+    run_case("clo_div", c_clo_div);
+    run_case("clo_oob", c_clo_oob);
+    run_case("sig_a", c_sig_a);
+    run_case("sig_b", c_sig_b);
+    run_case("req", c_req);
+    run_case("ens", c_ens);
+    run_case("div", c_div);
+    run_case("ast", c_ast);
+    return 0;
+}
+""")?
+    let sym_bin: str = "${scratch}/diag_driver_sym"
+    let nosym_bin: str = "${scratch}/diag_driver_nosym"
+    let _ = must_ok("link diag_driver_sym", run_capture(cc, [
+        "-O2", "-no-pie", "-I${scratch}", "${scratch}/diag_driver.c", sym_a.clone(), "-o", sym_bin.clone(),
+    ], "")?)?
+    let _ = must_ok("link diag_driver_nosym", run_capture(cc, [
+        "-O2", "-no-pie", "-I${scratch}", "${scratch}/diag_driver.c", nosym_a.clone(), "-o", nosym_bin.clone(),
+    ], "")?)?
+
+    let cases: [DiagCase; 14] = [
+        DiagCase { name: "bounds_a", want_stub: .Some("__blood_trap_bounds"), want_lines: ["lib.blood:6"], use_rip_for_line: false, want_rsi: .Some("9"), want_rdx: .Some("4") },
+        DiagCase { name: "bounds_b", want_stub: .Some("__blood_trap_bounds"), want_lines: ["lib.blood:7"], use_rip_for_line: false, want_rsi: .Some("7"), want_rdx: .Some("4") },
+        DiagCase { name: "ovf_a", want_stub: .Some("__blood_trap_integer_overflow"), want_lines: ["lib.blood:13"], use_rip_for_line: false, want_rsi: .None, want_rdx: .None },
+        DiagCase { name: "ovf_b", want_stub: .Some("__blood_trap_integer_overflow"), want_lines: ["lib.blood:14"], use_rip_for_line: false, want_rsi: .None, want_rdx: .None },
+        DiagCase { name: "inl_ovf", want_stub: .Some("__blood_trap_integer_overflow"), want_lines: ["lib.blood:19", "lib.blood:24"], use_rip_for_line: false, want_rsi: .None, want_rdx: .None },
+        DiagCase { name: "exp_null", want_stub: .Some("__blood_trap_assertion_failed"), want_lines: [], use_rip_for_line: false, want_rsi: .None, want_rdx: .None },
+        DiagCase { name: "clo_div", want_stub: .Some("__blood_trap_division_by_zero"), want_lines: ["lib.blood:41"], use_rip_for_line: false, want_rsi: .None, want_rdx: .None },
+        DiagCase { name: "clo_oob", want_stub: .Some("__blood_trap_bounds"), want_lines: ["lib.blood:41"], use_rip_for_line: false, want_rsi: .Some("5"), want_rdx: .Some("1") },
+        DiagCase { name: "sig_a", want_stub: .None, want_lines: ["lib.blood:48"], use_rip_for_line: true, want_rsi: .None, want_rdx: .None },
+        DiagCase { name: "sig_b", want_stub: .None, want_lines: ["lib.blood:49"], use_rip_for_line: true, want_rsi: .None, want_rdx: .None },
+        DiagCase { name: "req", want_stub: .Some("__blood_trap_requires_violation"), want_lines: ["lib.blood:54"], use_rip_for_line: false, want_rsi: .None, want_rdx: .None },
+        DiagCase { name: "ens", want_stub: .Some("__blood_trap_ensures_violation"), want_lines: ["lib.blood:57"], use_rip_for_line: false, want_rsi: .None, want_rdx: .None },
+        DiagCase { name: "div", want_stub: .Some("__blood_trap_division_by_zero"), want_lines: ["lib.blood:71"], use_rip_for_line: false, want_rsi: .None, want_rdx: .None },
+        DiagCase { name: "ast", want_stub: .Some("__blood_trap_assertion_failed"), want_lines: ["lib.blood:76"], use_rip_for_line: false, want_rsi: .None, want_rdx: .None },
+    ]
+
+    let sym_out: str = must_ok("run diag_driver_sym", run_capture(sym_bin, [], "")?)?
+    let seen_names: Vec<str> = []
+    let seen_site_addrs: Vec<str> = []
+    for raw in sym_out.split("\n") {
+        let line: str = std.text.trim(raw)
+        if line.len() == 0u64 { continue }
+        let parts: Vec<str> = line.split(" ")
+        if parts.len() != 5u64 {
+            return .Err("unexpected diag_driver_sym line: '${line}'")
+        }
+        let cname: str = parts[0u64].clone()
+        let rip: str = parts[1u64].clone()
+        let call_site: str = parts[2u64].clone()
+        let rsi: str = parts[3u64].clone()
+        let rdx: str = parts[4u64].clone()
+        let .Some(ci) = find_diag_case(cases, cname) else {
+            return .Err("unexpected case name '${cname}'")
+        }
+        if seen_names.contains(cname) {
+            return .Err("duplicate case output '${cname}'")
+        }
+        seen_names.push(cname.clone())
+        let site_addr: str = if cases[ci].use_rip_for_line { rip.clone() } else { call_site.clone() }
+        if seen_site_addrs.contains(site_addr) {
+            return .Err("case '${cname}' merged onto already-used trap site address ${site_addr}")
+        }
+        seen_site_addrs.push(site_addr)
+
+        let rip_a2l: str = must_ok("addr2line rip ${cname}", run_capture("addr2line", ["-e", sym_bin.clone(), "-f", "-i", "-s", rip], "")?)?
+        if cases[ci].want_stub is .Some(stub) {
+            if !addr2line_has_exact_symbol(rip_a2l, stub) {
+                return .Err("${cname} stub mismatch (want '${stub}'): got '${rip_a2l}'")
+            }
+        }
+        if cases[ci].want_lines.len() > 0u64 {
+            let line_a2l: str = if cases[ci].use_rip_for_line {
+                rip_a2l
+            } else {
+                must_ok("addr2line call ${cname}", run_capture("addr2line", ["-e", sym_bin.clone(), "-f", "-i", "-s", call_site], "")?)?
+            }
+            for want_ln in cases[ci].want_lines {
+                if !addr2line_has_exact_line(line_a2l, want_ln) {
+                    return .Err("${cname} line mismatch (want exact '${want_ln}'): got '${line_a2l}'")
+                }
+            }
+        }
+        if cases[ci].want_rsi is .Some(want_rsi) && rsi != want_rsi {
+            return .Err("${cname} RSI mismatch: want ${want_rsi}, got ${rsi}")
+        }
+        if cases[ci].want_rdx is .Some(want_rdx) && rdx != want_rdx {
+            return .Err("${cname} RDX mismatch: want ${want_rdx}, got ${rdx}")
+        }
+    }
+    if seen_names.len() != cases.len() {
+        return .Err("expected ${cases.len()} trap-diagnostic cases, checked ${seen_names.len()}")
+    }
+
+    // 4. Negative control: without `--symbols`, `addr2line` resolves no `lib.blood:` line for `bounds_a`.
+    let nosym_out: str = must_ok("run diag_driver_nosym", run_capture(nosym_bin, [], "")?)?
+    let nosym_first: str = std.text.trim(nosym_out.split("\n")[0u64])
+    let nosym_parts: Vec<str> = nosym_first.split(" ")
+    if nosym_parts.len() != 5u64 {
+        return .Err("unexpected diag_driver_nosym line: '${nosym_first}'")
+    }
+    let nosym_a2l: str = must_ok("addr2line nosym neg-ctrl", run_capture("addr2line", ["-e", nosym_bin, "-f", "-s", nosym_parts[2u64].clone()], "")?)?
+    if nosym_a2l.contains("lib.blood:") {
+        return .Err("negative control failed: plain build without --symbols still resolved '${nosym_a2l}'")
+    }
+
+    std.sys.Stdio.eprintln("verify freestanding: [PASS] trap diagnostics (${cases.len()} distinct SIGILL sites, exact stubs + 13 addr2line file:line + vzero ${vzero_obj_calls} obj calls, 0 .eh_frame, ${rodata_secs.len()} .rodata secs clean, ${dbg_sym.len()} non-ALLOC .debug_* secs, no-symbols neg-ctrl)")
+    .Ok(true)
+}

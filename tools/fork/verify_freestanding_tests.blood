@@ -185,3 +185,34 @@ test "audit_bare_debug_sections accepts the seven non-ALLOC DWARF sections and r
     let unknown_dbg: str = "  [ 2] .debug_aranges    PROGBITS        0000000000000000 000050 000040 00      0   0  1\n"
     assert audit_bare_debug_sections(unknown_dbg) is .Err(_)
 }
+
+/// @mara verifies REQ-FREESTANDING-TRAP-DIAG
+test "extract_rodata_sections, addr2line exact matchers, and count_symbol_call_sites catch prefix/glob gaps" {
+    let sec_txt: str = """
+  [ 1] .text             PROGBITS        0000000000000000 000040 000010 00  AX  0   0 16
+  [ 2] .rodata           PROGBITS        0000000000000000 000050 000020 00   A  0   0  8
+  [ 3] .rodata.str1.1    PROGBITS        0000000000000000 000070 000012 01 AMS  0   0  1
+  [ 4] .rodata.cst8      PROGBITS        0000000000000000 000088 000008 08  AM  0   0  8
+  [ 5] .rodata           PROGBITS        0000000000000000 000090 000004 00   A  0   0  4
+"""
+    let rsecs: Vec<str> = extract_rodata_sections(sec_txt)
+    assert rsecs == [".rodata", ".rodata.str1.1", ".rodata.cst8"]
+
+    let a2l: str = "__blood_trap_bounds\nlib.blood:60\nlib.blood:6 (discriminator 1)\n"
+    assert addr2line_has_exact_symbol(a2l, "__blood_trap_bounds")
+    assert !addr2line_has_exact_symbol(a2l, "__blood_trap_bound")
+    assert addr2line_has_exact_line(a2l, "lib.blood:60")
+    assert addr2line_has_exact_line(a2l, "lib.blood:6")
+    assert !addr2line_has_exact_line("__blood_trap_bounds\nlib.blood:60\n", "lib.blood:6")
+
+    let rel_dis: str = """
+0000000000000000 <blood$$diagpkg_d_two_vzero$$abc>:
+  10:\tcall   15 <blood$$diagpkg_d_two_vzero$$abc+0x15>
+\t\t\t11: R_X86_64_PLT32\t__blood_trap_bounds_check-0x4
+  24:\tcall   29 <blood$$diagpkg_d_two_vzero$$abc+0x29>
+\t\t\t25: R_X86_64_PLT32\t__blood_trap_bounds_check-0x4
+"""
+    assert count_symbol_call_sites(rel_dis, "__blood_trap_bounds_check") == 2u64
+    assert count_symbol_call_sites(rel_dis, "__blood_trap_bounds") == 0u64
+    assert count_symbol_call_sites("  10:\tcall   20 <__blood_trap_bounds_check>\n", "__blood_trap_bounds_check") == 1u64
+}

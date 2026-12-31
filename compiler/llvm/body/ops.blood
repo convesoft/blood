@@ -117,8 +117,7 @@ priv fn push_emitter_trap(mut out: str, mut fe: FnEmitter, kind: str, origin: Op
 
 pub fn inst_trap(mut out: str, mut fe: FnEmitter, kind: str) {
     if fe.signal_safe {
-        inst_push(mut out, fe, if target_is_bare(fe.target) { "  call void @llvm.trap() #1" } else { "  call void @llvm.trap()" })
-        inst_push(mut out, fe, "  unreachable")
+        emit_ir0(mut out, fe, signal_trap_ir_for(fe.target), 0)
         return
     }
     let origin: Option<u32> = match fe.at { Option.Some(value) => value.origin, Option.None => Option<u32>.None }

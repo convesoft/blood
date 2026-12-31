@@ -428,7 +428,7 @@ test "bare x86-64 trap diagnostics: signal_safe nomerge, raw-parts bounds trap, 
     let fe_bare = FnEmitter {
         frame: ValueFrame { slots: [], regs: [], next: 0 },
         key: tsym(1), traps: trap_table(), glue: [], states: [], moved: [], at: Option.None,
-        target: .X86_64None, rt_mode: RtMode.Library,
+        target: .X86_64None, rt_mode: RtMode.Library, bounds: BoundsPolicy.Unchecked,
     }
     let out_bare = ""
     push_bare_bounds_or_inline_trap(mut out_bare, mut fe_bare)
@@ -437,6 +437,46 @@ test "bare x86-64 trap diagnostics: signal_safe nomerge, raw-parts bounds trap, 
         if r.key == "@__blood_trap_bounds_check" { break true }
     } else { false }
     assert has_decl
+
+    // End-to-end `BirOp.RtSliceFromParts` lowering emits named bounds trap on bare and inline trap on Linux.
+    let sm = unit_empty_module()
+    sm.types = [BirTypeNode.Unit, BirTypeNode.Scalar { scalar: BirScalar.U64 }, BirTypeNode.Slice { elem: 1 }]
+    sm.refs = [tcallee(0x7a03)]
+    sm.names = [BirName { def: 0, name: "demo.raw_slice" }]
+    let rsf = bare_test_fn([1, 1, 2], [BirBlock {
+        id: 0, label: "entry",
+        insts: [
+            ir_probe_const(0, BirLiteral.Scalar { scalar: BirScalar.U64, bits: 4096 }),
+            ir_probe_const(1, BirLiteral.Scalar { scalar: BirScalar.U64, bits: 8 }),
+            ir_probe_inst(BirOp.RtSliceFromParts { dst: 2, elem_ty: 1, place: BirPlace { root: 0, projections: [] }, data: 0, len: 1 }),
+        ],
+        term: BirTerminator.Return { value: 2, origin: Option.None },
+        loop_origin: Option.None,
+    }], Option.None)
+    rsf.return_type = 2
+    rsf.slots = [BirSlot { id: 0, name: "owner", ty: 1, kind: BirSlotKind.Local }]
+    let no_rc = RcFlags { needs_zero: false, borrowed: false }
+    let eo = InstOwnership { dead_uses: [], single_use_dead: [], unused_def: Option<u32>.None, changes: [] }
+    rsf.counted = Option.Some(FnOwnership {
+        regs: Vec.filled(3, no_rc),
+        slots: [no_rc],
+        blocks: [BlockOwnership { dead_on_entry: [], entry: [SlotState.Uninit], insts: Vec.filled(3, eo) }],
+    })
+    sm.functions = [BirFunctionEntry { def: 0, function: rsf }]
+    let bare_raw_ir = emit_fn_unit(fixture_unit_input(
+        BirWire { target: "x86_64-unknown-none", entry_abi: EntryAbi.Library, arena_capacity_bytes: 0, unchecked_bounds: false, module: sm.clone(), library: Option.None },
+        0, StepCount.Off, false,
+    )?)?
+    assert bare_raw_ir.contains("call void @__blood_trap_bounds_check(ptr null) #1")
+    assert bare_raw_ir.contains("declare hidden void @__blood_trap_bounds_check(ptr)")
+    assert !bare_raw_ir.contains("call void @llvm.trap()")
+
+    let linux_raw_ir = emit_fn_unit(fixture_unit_input(
+        BirWire { target: "x86_64-unknown-linux-gnu", entry_abi: EntryAbi.Library, arena_capacity_bytes: 0, unchecked_bounds: false, module: sm, library: Option.None },
+        0, StepCount.Off, false,
+    )?)?
+    assert linux_raw_ir.contains("call void @llvm.trap()\n")
+    assert !linux_raw_ir.contains("call void @__blood_trap_bounds_check(")
 
     let fe_bare_sig = FnEmitter {
         frame: ValueFrame { slots: [], regs: [], next: 0 },

@@ -191,47 +191,53 @@ pub fn build_isolated_path(cand_bin_dir: str, ambient_path: str, blocked_dirs: [
     std.text.join(parts, ":")
 }
 
-/// Minimal disposable-checkout Makefile override for `convesoft/bor`: ensures `build/krona.a` and
-/// `build/compat.a` invoke our isolated candidate `blood` on `PATH` targeting
+/// Minimal disposable-checkout Makefile override for `convesoft/bor`: ensures every Blood build
+/// recipe in Bor's Makefile invokes our isolated candidate `blood` on `PATH` targeting
 /// `x86_64-unknown-none` without `BLOOD_CPU=-mgeneral-regs-only` (supporting both post-adoption
-/// `tools/blood build ... --release --target x86_64-unknown-none ...` and legacy hosted rules).
+/// `tools/blood build ...` recipes across all Bor image variants and legacy hosted rules). Fails
+/// closed if any non-comment `tools/blood` or `BLOOD_CPU=-mgeneral-regs-only` reference remains.
 pub fn patch_bor_makefile_for_freestanding(makefile_text: str) -> Result<(str, str), str> {
-    let adopted_rule: str = "\ttools/blood build $$(@F:.a=) --release --target x86_64-unknown-none --emit staticlib -o $$@"
-    let adopted_patched: str = "\tblood build $$(@F:.a=) --release --target x86_64-unknown-none --emit staticlib -o $$@"
+    let adopted_prefix: str = "\ttools/blood build "
+    let adopted_replacement: str = "\tblood build "
     let old_rule: str = "\tBLOOD_CPU=-mgeneral-regs-only blood build $$(@F:.a=) --release --emit staticlib -o $$@"
     let new_rule: str = "\tblood build $$(@F:.a=) --target x86_64-unknown-none --release --emit staticlib -o $$@"
-    if (makefile_text.contains(new_rule) || makefile_text.contains(adopted_patched))
-        && !makefile_text.contains("BLOOD_CPU=-mgeneral-regs-only")
-        && !makefile_text.contains(adopted_rule)
-    {
-        return .Ok((makefile_text.clone(), "none (Bor Makefile already invokes candidate `blood` targeting x86_64-unknown-none without BLOOD_CPU=-mgeneral-regs-only)"))
-    }
-    let adopted_pos: Option<u64> = try {
-        .Some(std.text.find(makefile_text, adopted_rule)?)
-    } catch {
-        NotFound {} => .None,
-    }
-    if adopted_pos is .Some(pos) {
-        let before: str = makefile_text[0u64..pos].clone()
-        let after: str = makefile_text[(pos + adopted_rule.len())..makefile_text.len()].clone()
-        let patched: str = "${before}${adopted_patched}${after}"
-        if patched.contains("BLOOD_CPU=-mgeneral-regs-only") {
-            return .Err("Bor Makefile still references BLOOD_CPU=-mgeneral-regs-only after patching")
+    let lines: Vec<str> = makefile_text.split("\n")
+    let out_lines: Vec<str> = []
+    let rewritten_adopted: u64 = 0u64
+    let rewritten_legacy: u64 = 0u64
+    for raw in lines {
+        if raw.starts_with(adopted_prefix) {
+            let tail: str = raw[adopted_prefix.len()..raw.len()].clone()
+            out_lines.push("${adopted_replacement}${tail}")
+            rewritten_adopted += 1u64
+        } else if raw == old_rule {
+            out_lines.push(new_rule.clone())
+            rewritten_legacy += 1u64
+        } else {
+            out_lines.push(raw.clone())
         }
-        return .Ok((patched, "replaced `tools/blood` with isolated candidate `blood` in adopted `x86_64-unknown-none` staticlib rule"))
     }
-    let pos: u64 = try {
-        std.text.find(makefile_text, old_rule)?
-    } catch {
-        NotFound {} => return .Err("Bor Makefile does not contain expected staticlib rule (`tools/blood build ... --target x86_64-unknown-none` or legacy `BLOOD_CPU=-mgeneral-regs-only`)"),
+    let patched: str = std.text.join(out_lines, "\n")
+    for raw in patched.split("\n") {
+        let trimmed: str = std.text.trim(raw)
+        if trimmed.starts_with("#") { continue }
+        if trimmed.contains("tools/blood") {
+            return .Err("Bor Makefile still invokes pinned wrapper `tools/blood` after patching: '${trimmed}'")
+        }
+        if trimmed.contains("BLOOD_CPU=-mgeneral-regs-only") {
+            return .Err("Bor Makefile still references BLOOD_CPU=-mgeneral-regs-only after patching: '${trimmed}'")
+        }
     }
-    let before: str = makefile_text[0u64..pos].clone()
-    let after: str = makefile_text[(pos + old_rule.len())..makefile_text.len()].clone()
-    let patched: str = "${before}${new_rule}${after}"
-    if patched.contains("BLOOD_CPU=-mgeneral-regs-only") {
-        return .Err("Bor Makefile still references BLOOD_CPU=-mgeneral-regs-only after patching")
+    if rewritten_adopted > 0u64 {
+        return .Ok((patched, "replaced ${rewritten_adopted} `tools/blood build` recipe(s) with isolated candidate `blood build`"))
     }
-    .Ok((patched, "replaced `BLOOD_CPU=-mgeneral-regs-only blood build $$(@F:.a=) --release --emit staticlib -o $$@` with `blood build $$(@F:.a=) --target x86_64-unknown-none --release --emit staticlib -o $$@`"))
+    if rewritten_legacy > 0u64 {
+        return .Ok((patched, "replaced legacy hosted `BLOOD_CPU=-mgeneral-regs-only` staticlib rule with `--target x86_64-unknown-none`"))
+    }
+    if patched.contains("\tblood build ") && patched.contains("--target x86_64-unknown-none") {
+        return .Ok((patched, "none (Bor Makefile already invokes candidate `blood` targeting x86_64-unknown-none without BLOOD_CPU=-mgeneral-regs-only)"))
+    }
+    .Err("Bor Makefile does not contain any expected `tools/blood build` or legacy `BLOOD_CPU=-mgeneral-regs-only` staticlib recipe")
 }
 
 /// POSIX-safe single-quoted shell word escaping embedded single quotes as `'\''`.
@@ -539,13 +545,13 @@ priv fn cmd_verify_krona(root: str, cache_root: str, args: [str]) -> Result<u8, 
     let insn_verdict: str = "PASS (`python3 -B tools/test_insn_check.py`: ${insn_detail})"
     std.sys.Stdio.eprintln("verify krona: [PASS] Bor tools/test_insn_check.py")
 
-    // 3. Full Bor EFI/compat builds, link-time tools/insn_check.py across all 5 image variants,
-    // and full QEMU boot/guest verification suite (`make check-boot`).
-    std.sys.Stdio.eprintln("verify krona: building Krona EFI/compat images and running make check-boot...")
+    // 3. Full Bor EFI/compat/dev/checks builds, link-time tools/insn_check.py across all image
+    // variants, and full QEMU boot/guest verification suite (`make check-boot`).
+    std.sys.Stdio.eprintln("verify krona: building Krona EFI images and running make check-boot...")
     let boot_stdout: str = must_ok("bor make check-boot", run_krona_env(kenv, "make", ["check-boot"], bor_work)?)?
     let n_scripts: u64 = count_make_check_scripts(boot_stdout)
     let boot_verdict: str = "PASS (`make check-boot` exit 0: ${n_scripts} check scripts across check-guests, check-builds, check-merge, check-uxn, including link-time `tools/insn_check.py` on kernel.o, job.o, userspace binaries, and `--linked %/krona.so`)"
-    std.sys.Stdio.eprintln("verify krona: [PASS] Bor make check-boot (${n_scripts} check scripts across 5 EFI image variants)")
+    std.sys.Stdio.eprintln("verify krona: [PASS] Bor make check-boot (${n_scripts} check scripts across all Bor EFI image variants)")
 
     // 4. Direct archive/linked symbol and red-zone/ISA audits on built Krona artifacts.
     let (ar_verdict, lnk_verdict, rz_verdict) = verify_krona_archives_and_objects(bor_work)?
