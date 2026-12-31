@@ -28,7 +28,7 @@ The compiler reads every target from `TARGET_PROFILES` in
 | `watchos-arm64` | `arm64-apple-watchos26.0` | `staticlib`, `ir` | Cross-compile on macOS (Xcode SDK; 26.0+ only) |
 | `watchos-sim-arm64` | `arm64-apple-watchos10.4-simulator` | `staticlib`, `ir` | Cross-compile on macOS (Xcode SDK) |
 | `android-arm64` | `aarch64-unknown-linux-android28` | `exe`, `cdylib`, `dylib`, `ir` | Cross-compile (Android NDK API 28+, no `staticlib`) |
-| `none-x64` | `x86_64-unknown-none` | `staticlib`, `ir` | Freestanding bare ELF (zero-libc runtime; red-zone/SIMD codegen in progress) |
+| `none-x64` | `x86_64-unknown-none` | `staticlib`, `ir` | Freestanding bare ELF (zero-libc runtime, kernel-safe x86-64 codegen) |
 
 ## Other accepted spellings
 
@@ -41,7 +41,7 @@ The compiler reads every target from `TARGET_PROFILES` in
 ## Notes
 
 - `staticlib` works only for arm64 Apple, Linux ELF (glibc/musl) and bare ELF (`none-x64`) targets.
-- `none-x64` emits a zero-libc, zero-TLS, zero-allocator 64-bit freestanding runtime unit (no Linux/POSIX/libc declarations, no `@llvm.global_ctors`, no `_setjmp` export firewall) and fails closed on hosted `std.sys.*`, `errno`, TLS runtime ops, and unprovided heap allocation; kernel-safe codegen flags (`-mno-red-zone`, `-mgeneral-regs-only`), full trap verification, and callback-only entry ABI follow in the remaining freestanding increments. `--lto` and `--rt-prefix` are refused on bare targets.
+- `none-x64` emits a zero-libc, zero-TLS, zero-allocator 64-bit freestanding runtime (no `@llvm.global_ctors`, no `_setjmp` export firewall) and fails closed on hosted `std.sys.*`, `errno`, TLS ops, preemption, and heap allocation. Codegen defaults to `-ffreestanding -mno-red-zone -mgeneral-regs-only -fno-stack-protector` (`noredzone` IR, no inline-asm stack probes, scalar-only crypto/CRC/BMI2, `-fPIC`; `-fno-pic`/`-mcmodel=kernel` allowed in `Ffi.none.c_flags`). `--lto` and `--rt-prefix` are refused.
 - Linux glibc cross-builds: if Clang lacks a sysroot, set `BLOOD_CC` to a wrapper named `clang` or `<triple>-clang` (no `.sh` suffix) passing `--target=<triple> --sysroot=<dir>` (optional `-B<gcc-dir>`).
 - Linux musl isolates `c_sources` via `-nostdlibinc -isystem` (`musl-dev`, native musl, or `BLOOD_MUSL_SYSROOT`); `--emit ir` is host-free.
 - Apple app targets (iOS, Mac Catalyst, tvOS, visionOS, watchOS) emit only `staticlib` and `ir`.

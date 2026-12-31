@@ -258,7 +258,8 @@ priv fn native_plan_flags_with(purpose: blood.drive_core.EmitPurpose, cc: CcIden
     // rejects it before it swallows a flag appended here.
     if native_flags_hazard(c_flags) is .Some(_) { return c_flags.clone() }
     let has_cpu = native_has_cpu_flag(c_flags)
-    let planned: Vec<str> = if cc_target_resolved(cc.target) is Option.Some(pt) && pt.is_wasm() && !has_cpu {
+    let target_opt = cc_target_resolved(cc.target)
+    let planned: Vec<str> = if target_opt is Option.Some(pt) && pt.is_wasm() && !has_cpu {
         let seeded: Vec<str> = []
         let wi: u64 = 0u64
         while wi < cc.flags.len() {
@@ -271,6 +272,15 @@ priv fn native_plan_flags_with(purpose: blood.drive_core.EmitPurpose, cc: CcIden
                 seeded.push(f.clone())
             }
             wi += 1u64
+        }
+        for f in c_flags { seeded.push(f.clone()) }
+        native_opt_flags(purpose, seeded)
+    } else if target_opt is Option.Some(pt) && pt.is_bare() {
+        let seeded: Vec<str> = []
+        for bf in BARE_X86_64_FLAGS {
+            if !native_flags_has_option(c_flags, bf) && !seeded.contains(bf) {
+                seeded.push(bf.clone())
+            }
         }
         for f in c_flags { seeded.push(f.clone()) }
         native_opt_flags(purpose, seeded)

@@ -578,13 +578,22 @@ pub fn x86_driver_feature_attrs(flags: [str]) -> str {
     out
 }
 
-priv fn simd_isa_x86(cc_flags: [str]) -> SimdIsa {
+priv fn simd_isa_x86(cc_flags: [str], bare: bool = false) -> SimdIsa {
     let scanned = x86_scan_flags(cc_flags)
     // Clang's driver deduplicates repeated `-m<feat>`/`-mno-<feat>` pairs before invoking cc1
     // (so `-mavx2 -mno-avx2` drops `+avx2` and leaves no SSSE3), whereas raw LLVM `ApplyFeatureFlag`
     // does not deduplicate (so `-avx,+avx` clears AVX2 via ClearImpliedBits). Taking the lower tier
     // stays fail-closed across both driver and direct `target-features` evaluation.
-    let dv = scanned.driver.view_of()
+    // On bare-metal targets, start from general-regs-only so implicit CPU/baseline SSE2/AVX2
+    // tiers never activate unless explicitly re-enabled by driver or target-feature flags.
+    let driver: Vec<FeatureEntry> = if bare {
+        let v: Vec<FeatureEntry> = [FeatureEntry { feat: "general-regs-only", toggle: FeatureToggle.Disable }]
+        for e in move scanned.driver { v.push(move e) }
+        v
+    } else {
+        scanned.driver
+    }
+    let dv = driver.view_of()
     let ov = scanned.overrides.view_of()
     let dedup = x86_eval_tier(scanned.base_cpu, dv, ov, X86DriverOrder.Dedup)
     let tier: u8 = if dv.len() > 1u64 {
@@ -972,7 +981,8 @@ pub fn simd_isa_for(target: LlvmTarget, cc_flags: [str]) -> SimdIsa {
     }
     match target {
         LlvmTarget.Aarch64Linux | LlvmTarget.Aarch64Android | LlvmTarget.Aarch64Windows => simd_isa_arm(cc_flags, ArmBaseline.Generic)
-        LlvmTarget.X86_64Linux | LlvmTarget.X86_64MacOs | LlvmTarget.X86_64Windows | LlvmTarget.X86_64None => simd_isa_x86(cc_flags)
+        LlvmTarget.X86_64Linux | LlvmTarget.X86_64MacOs | LlvmTarget.X86_64Windows => simd_isa_x86(cc_flags)
+        LlvmTarget.X86_64None => simd_isa_x86(cc_flags, true)
         LlvmTarget.Wasm32Unknown | LlvmTarget.Wasm32Wasi => simd_isa_wasm(cc_flags)
         _ => SimdIsa.Generic,
     }
@@ -1471,7 +1481,7 @@ priv fn x86_eval_strict_attrs(attrs: TargetCpuAttrs) -> Option<X86SimdState> {
 /// such as `znver5` and `diamondrapids`). Fails closed on unknown/empty CPUs without `+bmi2`,
 /// `cpu` modifiers, or invalid feature tokens.
 pub fn target_has_bmi2(target: LlvmTarget, attrs: TargetCpuAttrs) -> bool {
-    if !is_x86_64_target(target) { return false }
+    if !is_x86_64_target(target) || target_is_bare(target) { return false }
     let .Some(st) = x86_eval_strict_attrs(attrs) else { return false }
     st.bmi2
 }
@@ -1512,6 +1522,7 @@ priv fn arm_feature_implies_crc(feat: str) -> bool {
 /// explicit `target-cpu` such as `apple-m1`), `cpu` modifiers, invalid tokens, and other targets.
 pub fn target_has_crc32c(target: LlvmTarget, attrs: TargetCpuAttrs) -> bool {
     if is_x86_64_target(target) {
+        if target_is_bare(target) { return false }
         let .Some(st) = x86_eval_strict_attrs(attrs) else { return false }
         return st.crc32
     }

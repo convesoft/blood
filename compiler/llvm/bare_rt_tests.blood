@@ -205,3 +205,35 @@ test "bare x86-64 fails closed with exact diagnostics on hosted ops, budgets, tr
     let cb_err = try { trampoline_for(mut rows, m, mut memo_cb, mut traps_cb, .X86_64None, unit_flags(), 0, cb, .Library, false)?; "" } catch { BodyGap { reason } => reason }
     assert cb_err == "target 'x86_64-unknown-none' does not support C callback trampolines (requires hosted TLS continuation state); use @c_fn(..., signal_safe: true)"
 }
+
+test "bare x86-64 disables cooperative preemption safepoints" {
+    let m = empty_module()
+    m.types = [BirTypeNode.Unit, ty_scalar(BirScalar.U64)]
+    let f = bare_test_fn([0, 1], [], Option.None)
+    let fe = FnEmitter {
+        frame: ValueFrame { slots: [], regs: ["%r_0", "%r_1"], next: 0 },
+        key: tsym(1), traps: trap_table(), glue: [], states: [], moved: [], at: Option.None,
+        steps: StepCount.Off,
+    }
+    assert !preempt_fn_eligible(LlvmTarget.X86_64None, RtMode.Program, f, fe, "demo", false)
+    assert !preempt_fn_eligible(LlvmTarget.X86_64None, RtMode.Library, f, fe, "demo", false)
+    assert preempt_fn_eligible(LlvmTarget.X86_64Linux, RtMode.Program, f, fe, "demo", false)
+
+    let memo_init = emit_memo(m)
+    let fl = RcFlags { needs_zero: false, borrowed: false }
+    let c = FnCtx {
+        f: f.clone(),
+        target: .X86_64None,
+        abi: for_function(m, mut memo_init.abi, f),
+        ownership: FnOwnership { slots: [], regs: [fl, fl], blocks: [] },
+        strings: static_strings(),
+    }
+    let out: str = ""
+    let reason = try {
+        let _ = preempt_emit_entry(mut out, mut fe, c)?
+        ""
+    } catch {
+        BodyGap { reason } => reason
+    }
+    assert reason == "preemption safepoint emission requires a hosted 64-bit target"
+}

@@ -1707,3 +1707,13 @@ test "pkg_walk_dir_prefixes and pkg_declared_member_dir fail closed on lstat err
         }
     }
 }
+
+test "c_flag_allowed admits freestanding kernel flags and rejects arbitrary -m flags" {
+    for flag in ["-ffreestanding", "-nostdlibinc", "-fno-builtin", "-mno-red-zone", "-mgeneral-regs-only", "-msoft-float", "-mcmodel=small", "-mcmodel=kernel", "-fno-stack-protector", "-fno-pic", "-fno-pie"] {
+        assert c_flag_allowed(flag, false) && c_flag_allowed(flag, true)
+    }
+    assert !c_flag_allowed("-march=native", false)
+    assert !c_flag_allowed("-mcmodel=large", false)
+    assert !c_flag_allowed("-mllvm", false)
+    assert !c_flag_allowed("@response.rsp", false)
+}

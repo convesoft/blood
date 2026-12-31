@@ -328,6 +328,7 @@ test "unit_stack_probe_attrs covers every LlvmTarget and lowers to real probes i
         LlvmTarget.Aarch64MacOs, LlvmTarget.X86_64MacOs,
         LlvmTarget.X86_64Linux, LlvmTarget.Aarch64Linux,
         LlvmTarget.X86_64Windows, LlvmTarget.Aarch64Windows,
+        LlvmTarget.X86_64None,
         LlvmTarget.Wasm32Unknown, LlvmTarget.Wasm32Wasi,
         LlvmTarget.Aarch64Ios, LlvmTarget.Aarch64IosSimulator,
         LlvmTarget.Aarch64MacCatalyst, LlvmTarget.Aarch64Tvos,
@@ -341,6 +342,7 @@ test "unit_stack_probe_attrs covers every LlvmTarget and lowers to real probes i
         let frag = unit_stack_probe_attrs(tgt)
         match tgt {
             LlvmTarget.Wasm32Unknown | LlvmTarget.Wasm32Wasi => assert frag == ""
+            LlvmTarget.X86_64None => assert frag == " ${want_warn}"
             LlvmTarget.X86_64Windows | LlvmTarget.Aarch64Windows => assert frag == " \"stack-probe-size\"=\"4096\" ${want_warn}"
             LlvmTarget.Aarch64MacOs | LlvmTarget.Aarch64Ios | LlvmTarget.Aarch64IosSimulator
             | LlvmTarget.Aarch64MacCatalyst | LlvmTarget.Aarch64Tvos | LlvmTarget.Aarch64TvosSimulator
@@ -1514,4 +1516,23 @@ test "ty_may_own_buf_shallow and stack_fn_needs_heap_rt treat Fn as non-owning" 
     let bor = RcFlags { needs_zero: false, borrowed: true }
     f.counted = .Some(FnOwnership { slots: [], regs: [plain, plain, plain, bor], blocks: [] })
     assert !stack_fn_needs_heap_rt(types, f, 2u32, [.ByValue { reg: 3u32, convention: .Read }])
+}
+
+test "bare x86-64 unit_attrs_for stamps noredzone and general-regs-only without changing hosted targets" {
+    let bare = unit_attrs_for(UnitUnwind.None, LlvmTarget.X86_64None, TargetCpuAttrs {})
+    assert bare.contains("nounwind noredzone")
+    assert bare.contains("\"warn-stack-size\"=\"${MAX_STACK_FRAME_BYTES}\"")
+    assert !bare.contains("probe-stack")
+    assert !bare.contains("stack-probe-size")
+    assert bare.contains("\"target-cpu\"=\"x86-64\"")
+    assert bare.contains("\"target-features\"=\"-x87,-mmx,-sse\"")
+    assert bare.contains("attributes #1 = { cold noreturn nounwind noredzone \"target-cpu\"=\"x86-64\" \"target-features\"=\"-x87,-mmx,-sse\" }\n")
+
+    let explicit = unit_attrs_for(UnitUnwind.None, LlvmTarget.X86_64None, TargetCpuAttrs { cpu: "x86-64", features: "-x87,-mmx,-sse,+sse2" })
+    assert explicit.contains("\"target-features\"=\"-x87,-mmx,-sse,+sse2\"")
+
+    let hosted = unit_attrs_for(UnitUnwind.None, LlvmTarget.X86_64Linux, TargetCpuAttrs { cpu: "x86-64-v3" })
+    assert !hosted.contains("noredzone")
+    assert hosted.contains("\"probe-stack\"=\"inline-asm\"")
+    assert hosted.contains("attributes #1 = { cold noreturn nounwind }\n")
 }

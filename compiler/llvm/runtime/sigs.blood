@@ -230,6 +230,35 @@ priv const UNIT_ATTR_FP_MATH: str = "\"less-precise-fpmad\"=\"false\" \"no-infs-
 priv const UNIT_ATTR_BODY: str = "\"frame-pointer\"=\"non-leaf\" ${UNIT_ATTR_FP_MATH}"
 priv const UNIT_ATTR_TRAP: str = "attributes #1 = { cold noreturn nounwind }\n"
 
+/// Default LLVM `target-features` string for bare-metal `x86_64-unknown-none` targets
+/// (mirrors Clang's `-mgeneral-regs-only` cc1 lowering: disables x87, MMX, SSE/SSE2/AVX).
+pub const BARE_X86_64_DEFAULT_FEATURES: str = "-x87,-mmx,-sse"
+
+/// Function attribute fragment disabling the x86-64 SysV 128-byte red-zone on bare-metal targets.
+pub fn unit_red_zone_attr(target: LlvmTarget) -> str {
+    if target_is_bare(target) { " noredzone" } else { "" }
+}
+
+/// Effective [[TargetCpuAttrs]] for `target`: preserves `attrs` verbatim on hosted and Wasm
+/// targets, and pins bare `x86_64-unknown-none` to baseline `"x86-64"` and
+/// [[BARE_X86_64_DEFAULT_FEATURES]] when `attrs` omits them so direct IR emission never falls
+/// back to SSE2 or host CPU features.
+pub fn bare_effective_cpu_attrs(target: LlvmTarget, attrs: TargetCpuAttrs) -> TargetCpuAttrs {
+    if !target_is_bare(target) { return attrs.clone() }
+    let cpu = if attrs.cpu.trim() == "" { "x86-64" } else { attrs.cpu.clone() }
+    let features = if attrs.features.trim() == "" { BARE_X86_64_DEFAULT_FEATURES.clone() } else { attrs.features.clone() }
+    TargetCpuAttrs { cpu, features }
+}
+
+/// The `attributes #1` (cold noreturn trap) record for `target`: byte-identical to
+/// [[UNIT_ATTR_TRAP]] on hosted and Wasm targets, and carries `noredzone` plus effective bare
+/// CPU/feature attributes on bare-metal targets so every defined trap thunk stays kernel-safe.
+pub fn unit_trap_attrs_for(target: LlvmTarget, attrs: TargetCpuAttrs) -> str {
+    if !target_is_bare(target) { return UNIT_ATTR_TRAP.clone() }
+    let suffix = target_cpu_attr_suffix(bare_effective_cpu_attrs(target, attrs))
+    "attributes #1 = { cold noreturn nounwind noredzone${suffix} }\n"
+}
+
 priv fn format_unit_attrs(u: UnitUnwind, suffix: str) -> str {
     "attributes #0 = { ${unit_unwind_words(u)} ${UNIT_ATTR_BODY}${suffix} }\n${UNIT_ATTR_TRAP}"
 }
@@ -323,12 +352,16 @@ pub fn target_feature_attr_row(group: str, extra: str, attrs: TargetCpuAttrs) ->
 pub fn unit_attrs(u: UnitUnwind) -> str { match u { UnitUnwind.None => UNIT_ATTRS, UnitUnwind.Tables => UNIT_ATTRS_UNWIND, UnitUnwind.Foreign => UNIT_ATTRS_FOREIGN } }
 
 priv const STACK_PROBE_WIN_ATTRS: str = " \"stack-probe-size\"=\"4096\" \"warn-stack-size\"=\"${MAX_STACK_FRAME_BYTES}\""
+priv const STACK_PROBE_BARE_ATTRS: str = " \"warn-stack-size\"=\"${MAX_STACK_FRAME_BYTES}\""
 priv const STACK_PROBE_NATIVE_ATTRS: str = " \"probe-stack\"=\"inline-asm\"${STACK_PROBE_WIN_ATTRS}"
 priv const STACK_PROBE_APPLE_ARM64_ATTRS: str = " \"probe-stack\"=\"inline-asm\" \"stack-probe-size\"=\"16384\" \"warn-stack-size\"=\"${MAX_STACK_FRAME_BYTES}\""
 
 /// Stack-probe and frame-size-warning attributes appended to `attributes #0` for `target`.
 /// Every native branch includes `"warn-stack-size"` derived from [[MAX_STACK_FRAME_BYTES]].
 /// - WebAssembly has no hardware guard page, so nothing is emitted.
+/// - Bare-metal targets (`x86_64-unknown-none`) may not have OS guard pages below the kernel
+///   stack, so they omit `"probe-stack"="inline-asm"` and `"stack-probe-size"` while keeping
+///   compile-time `"warn-stack-size"`.
 /// - COFF targets emit `"stack-probe-size"="4096"` (plus `"warn-stack-size"`), omitting
 ///   `"probe-stack"="inline-asm"` so LLVM emits its native COFF stack probe (`__chkstk`; LLVM 23
 ///   lowers `"probe-stack"="inline-asm"` on `x86_64-pc-windows-msvc` as a call to a literal
@@ -341,19 +374,23 @@ priv const STACK_PROBE_APPLE_ARM64_ATTRS: str = " \"probe-stack\"=\"inline-asm\"
 ///   AArch64 inline probing requires LLVM 18+.
 pub fn unit_stack_probe_attrs(target: LlvmTarget) -> str {
     if target_is_wasm(target) { "" }
+    else if target_is_bare(target) { STACK_PROBE_BARE_ATTRS }
     else if target_is_coff(target) { STACK_PROBE_WIN_ATTRS }
     else if target_is_apple_arm64(target) { STACK_PROBE_APPLE_ARM64_ATTRS }
     else { STACK_PROBE_NATIVE_ATTRS }
 }
 
-/// `unit_attrs` with [[unit_stack_probe_attrs]] for `target` and optional `"target-cpu"` /
-/// `"target-features"` appended to `attributes #0`.
-/// Preserves `unit_attrs(u)` byte-for-byte when both fragments are empty (WebAssembly with empty `attrs`).
+/// `unit_attrs` with [[unit_red_zone_attr]], [[unit_stack_probe_attrs]] for `target`, and
+/// optional `"target-cpu"` / `"target-features"` (defaulting bare targets via
+/// [[bare_effective_cpu_attrs]]) appended to `attributes #0` (and `attributes #1` on bare).
+/// Preserves `unit_attrs(u)` byte-for-byte when all fragments are empty (WebAssembly with empty `attrs`).
 pub fn unit_attrs_for(u: UnitUnwind, target: LlvmTarget, attrs: TargetCpuAttrs) -> str {
+    let rz = unit_red_zone_attr(target)
+    let eff = bare_effective_cpu_attrs(target, attrs)
     let probe = unit_stack_probe_attrs(target)
-    let suffix = target_cpu_attr_suffix(attrs)
-    if probe == "" && suffix == "" { return unit_attrs(u) }
-    format_unit_attrs(u, "${probe}${suffix}")
+    let suffix = target_cpu_attr_suffix(eff)
+    if rz == "" && probe == "" && suffix == "" { return unit_attrs(u) }
+    "attributes #0 = { ${unit_unwind_words(u)}${rz} ${UNIT_ATTR_BODY}${probe}${suffix} }\n${unit_trap_attrs_for(target, eff)}"
 }
 
 /// Target-specific `setjmp` / `longjmp` ABI facts (single source of truth):
