@@ -858,8 +858,9 @@ priv fn write_closure_helpers_checked(mut out: GlueOut, m: BirModule, mut memo: 
     push_caller_site(body, mut args, "@.blame_host", "-1")
     let operands: str = ""; push_join(mut operands, args)
     let tail_kw: str = if has_alloca { "" } else { "tail " }
-    if body.ret is RetAbi.Sret { out.body.push("  ${tail_kw}call fastcc void ${callee}($operands)\n  ret void\n}\n\n") }
-    else { out.body.push("  %r = ${tail_kw}call fastcc ${sig.ret} ${callee}($operands)\n  ret ${sig.ret} %r\n}\n\n") }
+    let call_attr: str = if out.bare { " noinline" } else { "" }
+    if body.ret is RetAbi.Sret { out.body.push("  ${tail_kw}call fastcc void ${callee}($operands)${call_attr}\n  ret void\n}\n\n") }
+    else { out.body.push("  %r = ${tail_kw}call fastcc ${sig.ret} ${callee}($operands)${call_attr}\n  ret ${sig.ret} %r\n}\n\n") }
     glue_close(mut out, mut memo)
 }
 

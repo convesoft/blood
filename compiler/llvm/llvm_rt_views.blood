@@ -197,6 +197,25 @@ pub fn rt_bounds_trap(mut out: str, mut fe: FnEmitter) {
     push_body_trap(mut out, mut fe, pos_origin(fe), BirTrapKind.BoundsCheck)
 }
 
+/// Lowers a slice/buffer/string raw-parts or `volatile_zero_slice` bounds failure:
+/// on bare-metal targets emits a named `nomerge` `@__blood_trap_bounds_check(ptr null) #1` call
+/// (or [[BARE_SIGNAL_TRAP_IR]] when `signal_safe`), always trapping regardless of `BoundsPolicy`
+/// just like hosted and Wasm32's inline [[SIGNAL_TRAP_IR]].
+pub fn push_bare_bounds_or_inline_trap(mut out: str, mut fe: FnEmitter) {
+    if target_is_bare(fe.target) {
+        if fe.signal_safe {
+            emit_ir0(mut out, fe, BARE_SIGNAL_TRAP_IR, 0)
+        } else {
+            let sym = "@__blood_trap_bounds_check"
+            let vis = rt_visibility(fe.rt_mode)
+            fe.traps.sites.push(decl_row(sym, "declare ${vis}void ${sym}(ptr) cold noreturn noinline nounwind"))
+            emit_ir0(mut out, fe, "  call void @__blood_trap_bounds_check(ptr null) #1\n  unreachable\n", 0)
+        }
+    } else {
+        emit_ir0(mut out, fe, SIGNAL_TRAP_IR, 0)
+    }
+}
+
 /// Whether `text_parts` reads this register: an owned `str` or a text view.
 pub fn is_text_operand(m: BirModule, ty: u32) -> bool {
     m.types[ty.to_u64()] is BirTypeNode.Str || is_view_str(m, ty)
@@ -707,7 +726,9 @@ pub fn push_rt_view(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut
                 } else {
                     let max_bytes: u64 = if target_ptr_width(c.target) is PtrWidth.B32 { 2147483647u64 } else { 0x7fff_ffff_ffff_ffffu64 }
                     let max_len: u64 = max_bytes / elem_layout.size
-                    emit_ir3(mut out, fe, "  %vzov_~n = icmp ugt i64 ~0, ~1\n  br i1 %vzov_~n, label %vztrap_~n, label %vzok_~n~T\nvztrap_~:  call void @llvm.trap()\n  unreachable\nvzok_~:  %vznb_~n = mul nuw nsw i64 ~0, ~2\n", n, len, ir_id("", max_len), ir_id("", elem_layout.size))
+                    emit_ir2(mut out, fe, "  %vzov_~n = icmp ugt i64 ~0, ~1\n  br i1 %vzov_~n, label %vztrap_~n, label %vzok_~n~T\nvztrap_~:", n, len, ir_id("", max_len))
+                    push_bare_bounds_or_inline_trap(mut out, mut fe)
+                    emit_ir2(mut out, fe, "vzok_~:  %vznb_~n = mul nuw nsw i64 ~0, ~1\n", n, len, ir_id("", elem_layout.size))
                     ir_id("%vznb_", n)
                 }
                 push_ir_volatile_memset_zero(mut out, fe, .WriteOnly, base, align, bytes)

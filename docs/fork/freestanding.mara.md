@@ -8,7 +8,7 @@ This page defines the product goal, observable requirements, accepted scope boun
 - **Accepted architectural boundaries** live in `ADR-4` through `ADR-6`. Each decision records only choices backed by existing upstream, compiler, or Bor/Krona evidence.
 - **Resolved v1 implementation choices** (delivered across `blf-907xeq`, `blf-f6t6ky`, `blf-4v90gy`, `blf-67jj7a`, and `blf-z43cfs`):
   - **Runtime unit:** dedicated 64-bit `compiler/llvm/runtime/bare.blood` emitter (zero libc/POSIX/pthread declarations, zero TLS, zero `@llvm.global_ctors`, zero heap allocator; leaves 32-bit `freestanding.blood` untouched).
-  - **Traps and blame:** named zero-dependency `@__blood_trap_*` thunks lowering to `call void @llvm.trap(); unreachable` (`ud2`) with `ptr null` site, omitting `@__blood_blame` calls and per-function `.fn_*` blame tables on bare targets while preserving all language safety checks and typed `fails { ... }`.
+  - **Traps and blame (`blf-67jj7a`, extended by `blf-481wsy`):** named zero-dependency `@__blood_trap_*` thunks lowering to `call void @llvm.trap(); unreachable` (`ud2`) with `ptr null` site, omitting `@__blood_blame` calls and per-function `.fn_*` blame tables on bare targets while preserving all language safety checks and typed `fails { ... }`. `blf-481wsy` keeps the zero-loaded-byte blame-omission choice from `blf-67jj7a` and adds `nomerge` on bare trap sites (`attributes #1`, bare `signal_safe` `@llvm.trap() #1`, and bare raw-parts/`volatile_zero_slice` traps), bare closure-thunk `noinline` tail calls, and zero-`.eh_frame` non-ALLOC DWARF under `--symbols` (`.debug_abbrev`, `.debug_frame`, `.debug_info`, `.debug_line`, `.debug_loc`, `.debug_ranges`, `.debug_str`). Consumers using `--symbols` must pair `addr2line` against the exact binary built with `--symbols`, and linker scripts with `--orphan-handling=error` must handle or discard those seven `.debug_*` sections. Trap-kind naming inside `@c_fn(..., signal_safe: true)` bodies is avoidable downstream via `@export` or thin wrappers and is not planned.
   - **Relocation, code model, and stack probes:** `-fPIC` default on bare ELF (both Blood objects and `Ffi.none` C sources, matching Krona UEFI relocation) with `-fno-pic`/`-fno-pie`/`-mcmodel=small`/`-mcmodel=kernel` allowed in `Ffi.none.c_flags`; `"probe-stack"="inline-asm"` omitted while keeping compile-time `"warn-stack-size"`.
   - **Memory intrinsics (`memcpy`, `memset`, `memmove`, `memcmp`):** standard `-ffreestanding` external-linker contract supplied by the consumer kernel (avoiding symbol collisions with kernel implementations such as Bor's `boot/efi.c`).
   - **Callback entry points and single objects:** bare-only staticlib rooting of `@c_fn(..., signal_safe: true)` callbacks (retaining `hidden` / `STB_GLOBAL` linkage for `ld -r --gc-sections -u <sym>` and `ld -static --gc-sections --no-undefined`) and hook-free freestanding C11 `--emit-header`; `--emit staticlib` covers both partial and final links without adding `--emit obj`.
@@ -244,3 +244,18 @@ Bor's merged instruction audit (bor-4j836e, PR #95) checks vector registers, x87
 | Threatens | [GOAL-2](#01MB4J8AKRA4NTK8Z28MDEZN3M) |
 
 Upstream PR anomalyco/blood#2225 sits on pre-v0.0.28 ancestor 00a6106df (prior to commit 458748c05 / #9513, which deleted target_contract.blood and introduced v0.0.28's closed TargetSpec ADT) and is currently unmerged and conflicting against upstream dev. As of 2026-12-31, PR #2225 remains open and explicitly describes itself as an interim non-freestanding surface, so only public names (target triples, attributes, and manifest fields) can drift against it, not freestanding runtime/codegen behavior. Matching PR #2225's reviewed public interface (ADR-4) on top of v0.0.28's TargetSpec minimizes likely drift during a future sync/upstream-v* merge.
+
+---
+
+<a id="01MB6H6JYHED0GNAYHJQHAFTRX"></a>
+
+## Preserve distinct trap sites and zero-loaded-byte DWARF source lines on freestanding x86-64
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-FREESTANDING-TRAP-DIAG |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-2](#01MB4J8AKRA4NTK8Z28MDEZN3M) |
+
+On x86_64-unknown-none, safety-check trap call sites carry LLVM nomerge so distinct checks of the same kind in one function (including constant-length bounds checks, inlined helpers, raw-parts and volatile_zero_slice bounds checks, and signal_safe inline ud2 sites) stay at separate call/trap addresses without merging, while keeping named zero-dependency __blood_trap_* ud2 stubs and bounds (index, len) register operands. Under --symbols, bare x86_64-unknown-none emits non-ALLOC DWARF debug sections (.debug_abbrev, .debug_frame, .debug_info, .debug_line, .debug_loc, .debug_ranges, .debug_str) with zero ALLOC .eh_frame and zero loaded .rodata blame or path strings, preserving source file and line resolution (including closure thunks via bare noinline tail calls) without changing hosted or Wasm32 targets. Trap-kind naming inside @c_fn(..., signal_safe: true) bodies is avoidable downstream via @export or thin wrappers and is not planned.

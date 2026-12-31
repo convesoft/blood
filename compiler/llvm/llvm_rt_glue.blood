@@ -188,7 +188,9 @@ priv fn emit_rt_slice_from_parts(mut out: str, mut fe: FnEmitter, m: BirModule, 
             bad = ir_id("%rslb32d_", n)
         }
     }
-    emit_ir2(mut out, fe, "  br i1 ~0, label %rsl_trap_~n, label %rsl_ok_~n~T\nrsl_trap_~:  call void @llvm.trap()\n  unreachable\nrsl_ok_~:  %rslraw_~n = inttoptr i64 ~1 to ptr\n  br label %rsl_done_~n\n", n, bad, dv)
+    emit_ir1(mut out, fe, "  br i1 ~0, label %rsl_trap_~n, label %rsl_ok_~n~T\nrsl_trap_~:", n, bad)
+    push_bare_bounds_or_inline_trap(mut out, mut fe)
+    emit_ir1(mut out, fe, "rsl_ok_~:  %rslraw_~n = inttoptr i64 ~0 to ptr\n  br label %rsl_done_~n\n", n, dv)
     emit_ir3(mut out, fe, "rsl_done_~:  %rslp_~n = phi ptr [ ~0, %rsl_empty_~n ], [ %rslraw_~n, %rsl_ok_~n ]\n  %rslv0_~n = insertvalue { ptr, i64 } poison, ptr %rslp_~n, 0\n  ~1 = insertvalue { ptr, i64 } %rslv0_~n, i64 ~2, 1\n", n, empty, d, lv)
 }
 
@@ -230,7 +232,9 @@ priv fn emit_rt_buf_from_parts(mut out: str, mut fe: FnEmitter, m: BirModule, mu
         }
         bad = ir_id("%rtbbad_", n)
     }
-    emit_ir2(mut out, fe, "  br i1 ~0, label %rtb_trap_~n, label %rtb_ok_~n~T\nrtb_trap_~:  call void @llvm.trap()\n  unreachable\nrtb_ok_~:  %rtbraw_~n = inttoptr i64 ~1 to ptr\n  br label %rtb_done_~n\nrtb_done_~:", n, bad, dv)
+    emit_ir1(mut out, fe, "  br i1 ~0, label %rtb_trap_~n, label %rtb_ok_~n~T\nrtb_trap_~:", n, bad)
+    push_bare_bounds_or_inline_trap(mut out, mut fe)
+    emit_ir1(mut out, fe, "rtb_ok_~:  %rtbraw_~n = inttoptr i64 ~0 to ptr\n  br label %rtb_done_~n\nrtb_done_~:", n, dv)
     emit_ir1(mut out, fe, "  %rtbp_~n = phi ptr [ null, %rtb_empty_~n ], [ %rtbraw_~n, %rtb_ok_~n ]\n", n, "")
     if fe.ptr_width is PtrWidth.B32 { inst_ir1(mut out, fe, "  store i64 0, ptr ~0, align 8", dst_s) }
     emit_ir3(mut out, fe, "  %rtbv0_~n = insertvalue ${handle_ty()} poison, ptr %rtbp_~n, 0\n  %rtbv1_~n = insertvalue ${handle_ty()} %rtbv0_~n, i64 ~0, 1\n  %rtbv2_~n = insertvalue ${handle_ty()} %rtbv1_~n, i64 ~1, 2\n  store ${handle_ty()} %rtbv2_~n, ptr ~2, align 8\n", n, lv, cv, dst_s)
@@ -363,7 +367,9 @@ pub fn push_runtime_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, 
                 // Reject non-SSO `len >= CAP_LIMIT` (and positive heap capacity `owner >= CAP_LIMIT`)
                 // so every B64 `str` upholds `len < CAP_LIMIT`, matching `RtSliceFromParts`,
                 // `RtBufFromParts`, `std/rt_str`, and `vb_len_of`. Inline SSO skips this check.
-                emit_ir4(mut out, fe, "  %rtsz_~n = icmp eq i64 ~0, 0\n  %rtsns_~n = icmp sge i64 ~2, ${sso_ceil_word()}\n  %rtse_~n = and i1 %rtsz_~n, %rtsns_~n\n  %rtsdl_~n = select i1 %rtse_~n, i64 0, i64 ~1\n  %rtsdo_~n = select i1 %rtse_~n, i64 0, i64 ~2\n  %rtslhi_~n = icmp uge i64 %rtsdl_~n, ${CAP_LIMIT}\n  %rtsohi_~n = icmp sge i64 %rtsdo_~n, ${CAP_LIMIT}\n  %rtsov_~n = or i1 %rtslhi_~n, %rtsohi_~n\n  %rtsbad_~n = and i1 %rtsns_~n, %rtsov_~n\n  br i1 %rtsbad_~n, label %rts_trap_~n, label %rts_ok_~n~T\nrts_trap_~:  call void @llvm.trap()\n  unreachable\nrts_ok_~:  %rtsp_~n = inttoptr i64 ~0 to ptr\n  %rtsdp_~n = select i1 %rtse_~n, ptr @.str_nl, ptr %rtsp_~n\n  %rtsv0_~n = insertvalue ~s poison, ptr %rtsdp_~n, 0\n  %rtsv1_~n = insertvalue ~s %rtsv0_~n, i64 %rtsdl_~n, 1\n  %rtsv2_~n = insertvalue ~s %rtsv1_~n, i64 %rtsdo_~n, 2\n  store ~s %rtsv2_~n, ptr ~3, align 8\n", n, reg_ssa(fe, data), reg_ssa(fe, len), reg_ssa(fe, owner), reg_cell(fe, dst))
+                emit_ir3(mut out, fe, "  %rtsz_~n = icmp eq i64 ~0, 0\n  %rtsns_~n = icmp sge i64 ~2, ${sso_ceil_word()}\n  %rtse_~n = and i1 %rtsz_~n, %rtsns_~n\n  %rtsdl_~n = select i1 %rtse_~n, i64 0, i64 ~1\n  %rtsdo_~n = select i1 %rtse_~n, i64 0, i64 ~2\n  %rtslhi_~n = icmp uge i64 %rtsdl_~n, ${CAP_LIMIT}\n  %rtsohi_~n = icmp sge i64 %rtsdo_~n, ${CAP_LIMIT}\n  %rtsov_~n = or i1 %rtslhi_~n, %rtsohi_~n\n  %rtsbad_~n = and i1 %rtsns_~n, %rtsov_~n\n  br i1 %rtsbad_~n, label %rts_trap_~n, label %rts_ok_~n~T\nrts_trap_~:", n, reg_ssa(fe, data), reg_ssa(fe, len), reg_ssa(fe, owner))
+                push_bare_bounds_or_inline_trap(mut out, mut fe)
+                emit_ir2(mut out, fe, "rts_ok_~:  %rtsp_~n = inttoptr i64 ~0 to ptr\n  %rtsdp_~n = select i1 %rtse_~n, ptr @.str_nl, ptr %rtsp_~n\n  %rtsv0_~n = insertvalue ~s poison, ptr %rtsdp_~n, 0\n  %rtsv1_~n = insertvalue ~s %rtsv0_~n, i64 %rtsdl_~n, 1\n  %rtsv2_~n = insertvalue ~s %rtsv1_~n, i64 %rtsdo_~n, 2\n  store ~s %rtsv2_~n, ptr ~1, align 8\n", n, reg_ssa(fe, data), reg_cell(fe, dst))
             }
         }
         BirOp.RtSliceFromParts { dst, elem_ty, place, data, len, .. } => {

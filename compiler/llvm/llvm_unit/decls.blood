@@ -723,7 +723,7 @@ priv fn push_blame_decl_rows(mut rows: Vec<EmitRow>, m: BirModule, memo: EmitMem
 }
 
 priv fn format_unit_attr_row(group: u16, unwind: UnitUnwind, target: LlvmTarget, mode: LocateMode, target_attrs: TargetCpuAttrs, sanitizer: Sanitizer, extra_attrs: str) -> EmitRow {
-    let eff_unwind: UnitUnwind = if locate_line_tables(mode) && unwind is UnitUnwind.None { UnitUnwind.Tables } else { unwind }
+    let eff_unwind: UnitUnwind = if locate_line_tables(mode) && !target_is_bare(target) && unwind is UnitUnwind.None { UnitUnwind.Tables } else { unwind }
     let rz = unit_red_zone_attr(target)
     let san: str = match sanitizer.ir_attr() { .Some(attr) => " ${attr}", .None => "" }
     let fp: str = if mode is LocateMode.Profile || sanitizer.requires_frame_pointer() { "all" } else { "non-leaf" }
