@@ -1,0 +1,115 @@
+/// Freestanding 64-bit bare-metal runtime (`x86_64-unknown-none`) unit tests.
+namespace compiler;
+
+test "bare x86-64 write_unit_runtime emits zero libc, zero TLS, zero ctors, and defines trap/empty symbols" {
+    for mode in [RtMode.Library, RtMode.Program] {
+        let rt = RtInput {
+            target: "x86_64-unknown-none",
+            mode,
+            arena_capacity_bytes: 0,
+            unchecked_bounds: false,
+            ignore_site: false,
+        }
+        let ir = write_unit_runtime(rt, CrashImage.Local)?
+        assert ir.contains("target triple = \"x86_64-unknown-none\"")
+        assert ir.contains("target datalayout = \"${shard_layout(.X86_64None)}\"")
+        assert ir.contains("@__blood_buf_empty = hidden global [8 x i8] zeroinitializer, align 64")
+        assert ir.contains("define hidden void @__blood_blame(")
+        assert ir.contains("define hidden void @__blood_rt_trap(")
+        assert ir.contains("define hidden void @__blood_fail_report(")
+        assert ir.contains("define hidden void @__blood_trap_bounds_check(")
+        assert ir.contains("define hidden void @__blood_trap_integer_overflow(")
+        assert ir.contains("define hidden void @__blood_trap_bounds(")
+        assert ir.contains("define hidden void @__blood_trap_overflow_among(")
+        assert ir.contains("define hidden void @__blood_rt_init()")
+        assert ir.contains("define hidden void @__blood_rt_thread_init()")
+        assert ir.contains("call void @llvm.trap()")
+
+        for forbidden in [
+            "thread_local", "@llvm.threadlocal.address.p0", "@llvm.global_ctors",
+            "@dprintf", "@printf", "@fflush", "@_exit", "@malloc", "@free", "@posix_memalign",
+            "@mmap", "@sigaction", "@sigaltstack", "@environ", "@getauxval", "@pthread_",
+            "@__errno_location", "@_setjmp", "@_longjmp", "@snprintf", "@write(", "@putchar",
+            "@strlen", "@dup2", "@getenv",
+        ] {
+            assert !ir.contains(forbidden)
+        }
+    }
+}
+
+test "bare x86-64 disables cdylib firewall, thread-exit hook, and framed TLS export wrappers" {
+    assert !cdylib_firewall(.Library, .X86_64None)
+    assert !thread_exit_hook(.Library, .X86_64None)
+    assert !thread_exit_hook(.Program, .X86_64None)
+    // Hosted Linux keeps both unchanged.
+    assert cdylib_firewall(.Library, .X86_64Linux)
+    assert thread_exit_hook(.Library, .X86_64Linux)
+}
+
+test "bare x86-64 fails closed on hosted TLS and default-allocator BIR runtime ops" {
+    let m = empty_module()
+    m.types = [BirTypeNode.Unit, ty_scalar(BirScalar.U64)]
+    let f = BirFunction {
+        def: 0,
+        always_inline: false,
+        budget: Option.None,
+        overflow: Option.None,
+        params: [],
+        return_type: 0,
+        slots: [],
+        reg_types: [0, 1],
+        blocks: [],
+        uses_arena: false,
+        fails: Option.None,
+        wired: [],
+        needs: [],
+        call_caps: [],
+    }
+    let memo_init = emit_memo(m)
+    let fl = RcFlags { needs_zero: false, borrowed: false }
+    let c = FnCtx {
+        f: f.clone(),
+        target: .X86_64None,
+        abi: for_function(m, mut memo_init.abi, f),
+        ownership: FnOwnership { slots: [], regs: [fl, fl], blocks: [] },
+        strings: static_strings(),
+    }
+
+    for op in [
+        BirOp.RtAlloc { dst: 1, size: 1 },
+        BirOp.RtFree { addr: 1 },
+        BirOp.RtStateGet { dst: 1, slot: 1 },
+        BirOp.RtStateSet { slot: 1, val: 1 },
+    ] {
+        let out = ""
+        let fe = FnEmitter { frame: ValueFrame { slots: [], regs: ["%r_0", "%r_1"], next: 0 }, key: tsym(1), traps: trap_table(), glue: [], states: [], moved: [], at: Option.None }
+        let memo = emit_memo(m)
+        let failed = try { push_runtime_op(mut out, mut fe, c, m, mut memo, op)?; false } catch { BodyGap { .. } => true }
+        assert failed
+    }
+
+    for rop in [
+        BirOp.PerfCounter { dst: 1, counter: .HeapAllocs },
+        BirOp.PerfCounter { dst: 1, counter: .HeapBytes },
+        BirOp.PerfCounter { dst: 1, counter: .BufferCopies },
+        BirOp.ArenaSave { dst: 1 },
+        BirOp.ArenaRestore { watermark: 1 },
+    ] {
+        let out = ""
+        let fe = FnEmitter { frame: ValueFrame { slots: [], regs: ["%r_0", "%r_1"], next: 0 }, key: tsym(1), traps: trap_table(), glue: [], states: [], moved: [], at: Option.None }
+        let memo = emit_memo(m)
+        let failed = try { push_region_op(mut out, mut fe, c, m, mut memo, rop)?; false } catch { BodyGap { .. } => true }
+        assert failed
+    }
+
+    for cop in [
+        BirOp.RtCellAddr { dst: 1, ty: 1, cell: .Root },
+        BirOp.RtCellAddr { dst: 1, ty: 1, cell: .Tls },
+        BirOp.CurrentTid { dst: 1 },
+    ] {
+        let e = Emit { memo: emit_memo(m), md: module_metadata(false), traps: trap_table(), glue: [], flags: unit_flags(), bounds: BoundsPolicy.Checked }
+        let fe = FnEmitter { frame: ValueFrame { slots: [], regs: ["%r_0", "%r_1"], next: 0 }, key: tsym(1), traps: trap_table(), glue: [], states: [], moved: [], at: Option.None }
+        let failed = try { push_core_op(mut e, mut fe, c, check_scan(), m, cop)?; false } catch { BodyGap { .. } => true }
+        assert failed
+    }
+}

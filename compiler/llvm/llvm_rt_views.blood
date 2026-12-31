@@ -748,14 +748,17 @@ pub fn push_region_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, m
     match op {
         BirOp.PerfCounter { dst, counter } => match counter {
             PerfCounter.HeapAllocs => {
+                if target_is_bare(c.target) { fail BodyGap { reason: "target '${target_profile(c.target).triple()}' has no hosted TLS runtime for heap allocation counters" } }
                 let ha = tls_local(mut out, mut fe, "__blood_heap_allocs")
                 emit_ir2(mut out, fe, "  ~0 = load i64, ptr ~1, align 8\n", 0, reg_ssa(fe, dst), ha)
             }
             PerfCounter.HeapBytes => {
+                if target_is_bare(c.target) { fail BodyGap { reason: "target '${target_profile(c.target).triple()}' has no hosted TLS runtime for heap byte counters" } }
                 let hb = tls_local(mut out, mut fe, "__blood_heap_bytes")
                 emit_ir2(mut out, fe, "  ~0 = load i64, ptr ~1, align 8\n", 0, reg_ssa(fe, dst), hb)
             }
             PerfCounter.BufferCopies => {
+                if target_is_bare(c.target) { fail BodyGap { reason: "target '${target_profile(c.target).triple()}' has no hosted TLS runtime for buffer copy counters" } }
                 let bc = tls_local(mut out, mut fe, "__blood_buffer_copies")
                 emit_ir2(mut out, fe, "  ~0 = load i64, ptr ~1, align 8\n", 0, reg_ssa(fe, dst), bc)
             }
@@ -766,10 +769,12 @@ pub fn push_region_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, m
             PerfCounter.NowNs => fail BodyGap { reason: "unlowered clock" }
         }
         BirOp.ArenaSave { dst } => {
+            if target_is_bare(c.target) { fail BodyGap { reason: "target '${target_profile(c.target).triple()}' has no hosted TLS arena runtime" } }
             let wm = tls_local(mut out, mut fe, "__blood_arena_wm")
             emit_ir2(mut out, fe, "  ~0 = load i64, ptr ~1, align 8\n", 0, reg_ssa(fe, dst), wm)
         }
         BirOp.ArenaRestore { watermark } => {
+            if target_is_bare(c.target) { fail BodyGap { reason: "target '${target_profile(c.target).triple()}' has no hosted TLS arena runtime" } }
             let w = reg_ssa(fe, watermark)
             let n = fresh_tmp(mut fe)
             let drops = tls_local(mut out, mut fe, "__blood_arena_drops")
@@ -783,6 +788,7 @@ pub fn push_region_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, m
             emit_ir1(mut out, fe, "  %aes0_~n = insertvalue { ptr, i64 } poison, ptr null, 0\n  ~0 = insertvalue { ptr, i64 } %aes0_~n, i64 0, 1\n", n, reg_ssa(fe, dst))
         }
         BirOp.ArenaAllocSlice { dst, elem_ty, len, init } => {
+            if target_is_bare(c.target) { fail BodyGap { reason: "target '${target_profile(c.target).triple()}' has no hosted TLS arena allocator" } }
             let l = reg_ssa(fe, len)
             let sa = type_size_align(m, mut memo.abi, elem_ty)
             let a = fresh_tmp(mut fe)

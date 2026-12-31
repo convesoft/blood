@@ -448,17 +448,16 @@ pub fn TargetProfile.is_coff(p: TargetProfile) -> bool { p.obj_format is .Coff }
 pub fn TargetProfile.is_wasm(p: TargetProfile) -> bool { p.obj_format is ObjFormat.Wasm }
 
 /// Whether this target is freestanding (no host OS libc; emits the freestanding runtime unit).
-/// Bare-metal `TargetOsKind.Bare` stays `false` until the 64-bit freestanding runtime unit lands.
 @budget(max_heap_allocs: 0)
 pub fn TargetProfile.is_freestanding(p: TargetProfile) -> bool {
     match p.os {
-        TargetOsKind.Unknown => true,
+        TargetOsKind.Unknown | .Bare => true,
         TargetOsKind.MacOs | TargetOsKind.Linux | TargetOsKind.Windows | TargetOsKind.Wasi
         | TargetOsKind.Ios | TargetOsKind.IosSimulator | TargetOsKind.MacCatalyst
         | TargetOsKind.Tvos | TargetOsKind.TvosSimulator
         | TargetOsKind.VisionOs | TargetOsKind.VisionOsSimulator
         | TargetOsKind.WatchOs | TargetOsKind.WatchOsSimulator
-        | TargetOsKind.Android | .Bare => false,
+        | TargetOsKind.Android => false,
     }
 }
 

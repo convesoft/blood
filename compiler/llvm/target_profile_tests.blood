@@ -26,7 +26,7 @@ test "all 19 TARGET_PROFILES rows agree on lookup, triple parsing, CAbi, ObjForm
         assert target_is_wasm(p.target) == (p.obj_format is ObjFormat.Wasm)
         assert target_is_freestanding(p.target) == p.is_freestanding()
         assert target_is_bare(p.target) == p.is_bare()
-        assert p.is_freestanding() == (p.target is LlvmTarget.Wasm32Unknown)
+        assert p.is_freestanding() == (p.target is LlvmTarget.Wasm32Unknown || p.target is LlvmTarget.X86_64None)
         assert p.is_bare() == (p.target is LlvmTarget.X86_64None)
         assert target_ptr_width(p.target) == p.ptr_width
         assert target_stores_le(p.target) == (p.endian is Endian.Little)
@@ -126,7 +126,7 @@ test "all 19 TARGET_PROFILES rows agree on lookup, triple parsing, CAbi, ObjForm
     assert bare.os == .Bare
     assert bare.os_tag() == 4u8
     assert bare.is_bare()
-    assert !bare.is_freestanding()
+    assert bare.is_freestanding()
     assert bare.errno is .None
     assert bare.errno_fn_name() is .None
     assert target_errno_fn(.X86_64None) is .None

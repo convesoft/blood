@@ -1,0 +1,52 @@
+/// Minimal 64-bit freestanding bare-metal runtime IR emitter (`rt.ll`) for `x86_64-unknown-none`.
+///
+/// Emits zero Linux, POSIX, or libc external declarations, zero `thread_local` globals or
+/// `@llvm.threadlocal.address.p0` accesses, zero `@llvm.global_ctors` host initializers, and no
+/// heap allocator. Leaves `compiler/llvm/runtime/freestanding.blood` (32-bit `wasm32-unknown-unknown`)
+/// untouched.
+namespace compiler;
+
+/// Freestanding bare-metal 64-bit runtime emission seam for `RtInput`.
+pub trait BareRtEmit {
+    /// Emit the self-contained freestanding 64-bit bare-metal shared runtime IR (`rt.ll`).
+    fn emit_bare_rt_ir(rt: Self) -> str fails { BodyGap }
+}
+
+impl BareRtEmit for RtInput {
+    fn emit_bare_rt_ir(rt: RtInput) -> str fails { BodyGap } {
+        bare_rt_ir(rt)?
+    }
+}
+
+priv fn bare_rt_ir(rt: RtInput) -> str fails { BodyGap } {
+    if rt.mode is RtMode.Shared {
+        fail BodyGap { reason: "shared runtime is supplied by the host" }
+    }
+    let target = rt_input_target(rt)?
+    if !target_is_bare(target) || !target_is_freestanding(target) {
+        fail BodyGap { reason: "bare freestanding runtime requires a bare target, got ${rt.target}" }
+    }
+    if !(target_ptr_width(target) is PtrWidth.B64) {
+        fail BodyGap { reason: "bare freestanding 64-bit runtime requires a 64-bit target, got ${rt.target}" }
+    }
+    let triple = target_profile(target).triple()
+    let link = rt_visibility(rt.mode)
+    let out = str_cap_seed(8192u64, "source_filename = \"blood\"\n; Freestanding ${triple} runtime\n")
+    push_target_header(mut out, target, triple)
+    out.push("\n${DECL_TRAP}\n\n")
+    out.push("@__blood_buf_empty = ${link}global [8 x i8] zeroinitializer, align 64\n\n")
+    out.push("define ${link}void @__blood_blame(ptr %party, ptr %fn_name, i32 %expr_id) cold noinline #0 {\nentry:\n  ret void\n}\n\n")
+    out.push("define ${link}void @__blood_rt_trap(i8 %kind, i64 %site) #1 {\nentry:\n  call void @llvm.trap()\n  unreachable\n}\n\n")
+    out.push("define ${link}void @__blood_fail_report() #1 {\nentry:\n  call void @llvm.trap()\n  unreachable\n}\n\n")
+    let names = trap_names()
+    for i in 0..names.len() {
+        out.push("define ${link}void @__blood_trap_${names[i]}(ptr %site) #1 {\nentry:\n  call void @llvm.trap()\n  unreachable\n}\n")
+        out.push("define ${link}void @__blood_trap_${names[i]}_id(i32 %fn_id, i32 %expr_id) #1 {\nentry:\n  call void @llvm.trap()\n  unreachable\n}\n")
+    }
+    out.push("define ${link}void @__blood_trap_overflow_among(ptr %sites, i32 %n) #1 {\nentry:\n  call void @llvm.trap()\n  unreachable\n}\n")
+    out.push("define ${link}void @__blood_trap_bounds(ptr %site, i64 %index, i64 %len) #1 {\nentry:\n  call void @llvm.trap()\n  unreachable\n}\n\n")
+    push_noop_crash_stubs(mut out, link)
+    push_elf_pie_module_flags(mut out, target, rt.mode)
+    out.push("\n${unit_attrs_for(unit_unwind_for(target, rt.apple_objc, rt.mode), target, rt.target_attrs)}")
+    out
+}

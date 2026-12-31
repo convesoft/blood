@@ -1,12 +1,13 @@
 ---
 title: Implement freestanding x86-64 runtime independence and emit-closure isolation
-status: todo
+status: done
 type: task
 priority: high
 parent: blf-ze54ar
 blocked_by:
   - blf-907xeq
 created_at: 2026-12-30T22:50:26Z
+closed_at: 2026-12-31T10:55:49Z
 ---
 
 ## Motivation and intended outcome
@@ -78,3 +79,28 @@ Non-goals:
 - **Heap allocation:** Defer a general-purpose kernel allocator until a concrete workload requires one. Preserve the non-allocating freestanding subset and reject unsupported dependencies clearly at compile time.
 - **Handoff boundary from `blf-907xeq`:** `blf-907xeq` already lands PR #2225's minimal bare emit-closure isolation (`close_emit_target`, `CloseRuntimePolicy.OmitBareStrFlush`, `rt_linked_type_bits`, `bare_str_trap_ir`, `push_noop_crash_stubs`, `RUNTIME_COMMON_C_DECLS`) because `std/rt/*.blood` calls `std.os.target()` which fails closed on `os_tag = 4` under the 4-variant seed bridge. Measured `nm -u` baseline on a `--target x86_64-unknown-none --emit staticlib` archive built by `target/fork/blood` after `blf-907xeq` leaves 16 external C/libc symbols (`dprintf`, `_exit`, `fflush`, `free`, `_longjmp`, `malloc`, `memcpy`, `posix_memalign`, `pthread_key_create`, `pthread_setspecific`, `putchar`, `_setjmp`, `snprintf`, `strlen`, `__tls_get_addr`, `write`). Note also a known pre-pruning limitation from `blf-907xeq`: `stage_unit` accumulates `needs_bits` across all BIR blocks before LLVM target pruning, so an inline `if std.os.linux() { ... }` branch inside one function body calling a foreign op that returns `Option<str>` still requests `CopyBytes`/`Utf8` on bare (`@target(os: "linux")` items are already pruned at close). `blf-f6t6ky` builds directly on that boundary to replace the interim hosted `write_unit_runtime` (`RUNTIME_COMMON_C_DECLS`, TLS globals, `@llvm.threadlocal.address.p0`) with a genuine 64-bit zero-libc freestanding runtime unit, audit and flip `TargetProfile.is_freestanding()` for `.Bare`, address target-aware block liveness if needed for mixed hosted/bare `std` functions, and add compile-time rejections for hosted `std.sys.*`, `std.os.Errno`, and unprovided heap allocation.
 - **Upstream compatibility:** Minimize divergence, reuse existing compiler abstractions, and preserve a practical path back to official upstream releases.
+
+## Summary of Changes
+
+### Delivered
+
+- **Dedicated 64-bit bare-metal runtime emitter (`compiler/llvm/runtime/bare.blood`, `compiler/llvm/llvm_unit_rt.blood`):** Added `BareRtEmit` / `bare_rt_ir` dispatched from `write_unit_runtime` for `LlvmTarget.X86_64None`, emitting zero Linux/POSIX/libc external declarations, zero `thread_local` globals or `@llvm.threadlocal.address.p0` accesses, zero `@llvm.global_ctors` host initializers, and no heap allocator, while keeping 32-bit `wasm32-unknown-unknown` (`compiler/llvm/runtime/freestanding.blood` and `wasm.blood`) byte-for-byte untouched. Removed the interim `RUNTIME_COMMON_C_DECLS` bare POSIX branch from `write_unit_runtime`.
+- **Freestanding target predicate (`compiler/codegen/target_profile.blood`):** Audited all 6 `is_freestanding` / `target_is_freestanding` sites and flipped `TargetProfile.is_freestanding()` to `true` for `TargetOsKind.Bare` (`layout.blood` automatically disables the 16-byte TLS box freelist).
+- **Direct bare `@export` wrappers (`compiler/llvm/ffi/cdylib_embed.blood`, `compiler/llvm/unit/export.blood`):** Disabled `cdylib_firewall`, `thread_exit_attach`, `mask_node`, and `is_framed` on `target_is_bare(target)` so bare `@export` wrappers emit direct `call fastcc` C ABI wrappers with zero `_setjmp`, `@__blood_export_jmp`, `@__blood_trap_guard_reset`, or TLS lookups.
+- **Fail-closed hosted TLS & default-allocator BIR ops (`compiler/llvm/llvm_body.blood`, `compiler/llvm/llvm_rt_views.blood`, `compiler/llvm/llvm_rt_glue.blood`):** Failed closed with `BodyGap` on bare for `BirOp.RtAlloc`, `BirOp.RtFree`, `BirOp.RtStateGet`, `BirOp.RtStateSet`, `BirOp.RtCellAddr`, `BirOp.CurrentTid`, `BirOp.ArenaSave`, `BirOp.ArenaRestore`, `BirOp.ArenaAllocSlice`, and `PerfCounter.{HeapAllocs,HeapBytes,BufferCopies}`.
+- **Tests & docs (`compiler/llvm/bare_rt_tests.blood`, `compiler/codegen/target_profile_tests.blood`, `compiler/llvm/target_profile_tests.blood`, `docs/targets.md`):** Added unit tests covering bare runtime IR absence of libc/TLS/ctors, disabled firewall/thread-exit hooks, and fail-closed hosted BIR ops; updated target profile tests and `docs/targets.md`.
+
+### Ruled-out alternatives
+
+- Parameterizing 32-bit `compiler/llvm/runtime/freestanding.blood` for 64-bit bare metal: ruled out because `freestanding.blood` is tightly coupled to 32-bit `align 4` Wasm TLSF allocation, Wasm `pthread_*`/`getpid`/`sysconf` stubs, and `@llvm.threadlocal.address.p0`. A dedicated `compiler/llvm/runtime/bare.blood` keeps `wasm32-unknown-unknown` byte-for-byte untouched and keeps bare metal zero-libc and zero-TLS.
+- Calling `rt_singletons_defined_for` in `bare_rt_ir`: ruled out because it emits `thread_local` globals (`@__blood_rt_tls`, `@__blood_tls_tid`).
+
+### Verification evidence
+
+- `dev test -- compiler/llvm/bare_rt_tests.blood compiler/llvm/freestanding_tests.blood compiler/codegen/target_profile_tests.blood compiler/llvm/target_profile_tests.blood compiler/llvm/cdylib_trap_abi_tests.blood`: 28/28 passed (`wasm32` freestanding tests unchanged).
+- `dev checks`: passed (`zban check`, `mara project validate`, `tools/fork`, `kaizen --strict` all 23 checks, `ratchet-diff` 0 new findings across 11 files, `blood check` on all 9 changed files, 11/11 fork tests, 62/62 workspace tests).
+- `dev build`: passed (`target/fork/blood` `0.0.28`, `smoke_bin` passed).
+- External artifact & linker verification with `target/fork/blood` + Clang `23.1.8` + `ld --gc-sections --no-undefined -static -e _start`:
+  - Representative package (`const`, `@derive(std.Eq, Copy)`, structs, enums, slices, capture-free `fn(i64) -> i64`, `extern service`) compiled in both `--release` and `--dev` produced `.a` archives with zero Linux/POSIX/libc undefined symbols, zero `.init_array`/`.ctors`, zero `R_X86_64_*TLS` relocations, and linked cleanly into standalone static ELF64 binaries (`kern.elf`, `kern-dev.elf`) with zero undefined symbols against only the declared `ext_add` C stub.
+  - Negative controls failed closed at compile time: hosted `std.sys.SystemFs` (`rc=1`) and heap `Vec<u64>` (`rc=1`).
+- `govern-verification`: `verification-changes` and `test-changes` vs `origin/main` (`2e6799891`) both returned `complete` with 0 lost checks or tests.
