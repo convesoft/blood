@@ -168,21 +168,34 @@ test "bare x86-64 fails closed with exact diagnostics on hosted ops, budgets, tr
         (BirOp.UnwindBegin { dst: 1 }, "hosted TLS unwind/defer runtime"),
         (BirOp.UnwindEnd { prev: 1 }, "hosted TLS unwind/defer runtime"),
         (BirOp.InterruptTake { dst: 1 }, "hosted TLS interruption runtime"),
+        (BirOp.TestCheck { site: 0, ok: 1 }, "hosted test assertion runtime"),
     ]
     for (op, needle) in op_cases {
         let e = Emit { memo: emit_memo(m), md: module_metadata(false), traps: trap_table(), glue: [], flags: unit_flags(), bounds: BoundsPolicy.Checked }
         let fe = FnEmitter { frame: ValueFrame { slots: [], regs: ["%r_0", "%r_1"], next: 0 }, key: tsym(1), traps: trap_table(), glue: [], states: [], moved: [], at: Option.None }
         let msg = try { push_core_op(mut e, mut fe, c, check_scan(), m, op)?; "" } catch { BodyGap { reason } => reason }
-        assert msg.contains("x86_64-unknown-none") && msg.contains(needle)
+        assert msg == "target 'x86_64-unknown-none' has no ${needle}"
     }
 
-    // Post-emit structural guard catches TLS refs, threadlocal intrinsics, and malloc/free calls.
-    let tls_err = try { bare_check_emitted_ir(.X86_64None, ["@__blood_steps_left"], [], "")?; "" } catch { BodyGap { reason } => reason }
-    assert tls_err.contains("no hosted TLS runtime") && tls_err.contains("@__blood_steps_left")
+    // Real end-to-end function emission refuses `@budget(max_steps: ...)` on bare targets.
+    let bm = unit_empty_module()
+    bm.types = [BirTypeNode.Unit, BirTypeNode.Scalar { scalar: BirScalar.U64 }]
+    bm.refs = [tcallee(0xba7e)]
+    bm.names = [BirName { def: 0, name: "demo.budgeted" }]
+    let bf = ir_probe_fn(0, [], [], 1, [1], [ir_probe_const(0, BirLiteral.Scalar { scalar: BirScalar.U64, bits: 1 })], 0)
+    bf.budget = Option.Some(BirBudget { max_buffer_copies: Option.None, max_heap_allocs: Option.None, max_steps: Option.Some(100u64) })
+    bm.functions = [BirFunctionEntry { def: 0, function: bf }]
+    let bwire = BirWire { target: "x86_64-unknown-none", entry_abi: EntryAbi.Library, arena_capacity_bytes: 0, unchecked_bounds: false, module: bm, library: Option.None }
+    let budget_err = try { emit_fn_unit(fixture_unit_input(bwire, 0, StepCount.Own { limit: 100u64 }, false)?)?; "" } catch { BodyGap { reason } => reason, Malformed { .. } => "malformed" }
+    assert budget_err == "target 'x86_64-unknown-none' has no hosted TLS runtime (referenced @__blood_steps_left)"
+
+    // Post-emit structural guard catches canonical TLS globals, threadlocal intrinsics, and malloc/free calls.
+    let site_err = try { bare_check_emitted_ir(.X86_64None, [], [global_row("@__blood_trap_code", "", false)], "")?; "" } catch { BodyGap { reason } => reason }
+    assert site_err == "target 'x86_64-unknown-none' has no hosted TLS runtime (referenced @__blood_trap_code)"
     let intr_err = try { bare_check_emitted_ir(.X86_64None, [], [], "  %p = call ptr @llvm.threadlocal.address.p0(ptr @x)\n")?; "" } catch { BodyGap { reason } => reason }
-    assert intr_err.contains("@llvm.threadlocal.address.p0")
+    assert intr_err == "target 'x86_64-unknown-none' has no hosted TLS runtime (emitted @llvm.threadlocal.address.p0)"
     let alloc_err = try { bare_check_emitted_ir(.X86_64None, [], [], "  %p = call noalias ptr @malloc(i64 16)\n")?; "" } catch { BodyGap { reason } => reason }
-    assert alloc_err.contains("no default heap allocator")
+    assert alloc_err == "target 'x86_64-unknown-none' has no default heap allocator (emitted @malloc/@free)"
 
     // C callback trampolines fail closed on bare targets with guidance to use @c_fn(..., signal_safe: true).
     let cb = CCallback { params: [], ret: CRet.Void, target: Option.None, captures: 0 }
@@ -190,5 +203,5 @@ test "bare x86-64 fails closed with exact diagnostics on hosted ops, budgets, tr
     let memo_cb = emit_memo(m)
     let traps_cb = trap_table()
     let cb_err = try { trampoline_for(mut rows, m, mut memo_cb, mut traps_cb, .X86_64None, unit_flags(), 0, cb, .Library, false)?; "" } catch { BodyGap { reason } => reason }
-    assert cb_err.contains("x86_64-unknown-none") && cb_err.contains("signal_safe: true")
+    assert cb_err == "target 'x86_64-unknown-none' does not support C callback trampolines (requires hosted TLS continuation state); use @c_fn(..., signal_safe: true)"
 }

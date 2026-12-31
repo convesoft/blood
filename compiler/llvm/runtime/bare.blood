@@ -50,40 +50,25 @@ pub fn bare_unsupported_op(op: BirOp) -> Option<str> {
         BirOp.PerfCounter { counter: .HeapAllocs | .HeapBytes | .BufferCopies, .. } => .Some("hosted TLS performance counters")
         BirOp.UnwindBegin { .. } | BirOp.UnwindEnd { .. } => .Some("hosted TLS unwind/defer runtime")
         BirOp.InterruptTake { .. } => .Some("hosted TLS interruption runtime")
+        BirOp.TestCheck { .. } => .Some("hosted test assertion runtime")
         _ => .None
     }
 }
 
-/// Hosted-only runtime symbols that bare-metal units must never emit or reference.
-priv const BARE_FORBIDDEN_SITE_SYMS: [str; 12] = [
-    "@llvm.threadlocal.address.p0",
-    "@__blood_rt_tls",
-    "@__blood_tls_tid",
-    "@__blood_steps_left",
-    "@__blood_export_jmp",
-    "@__blood_arena_base",
-    "@__blood_arena_wm",
-    "@__blood_arena_drops",
-    "@__blood_heap_deadline",
-    "@__blood_copy_deadline",
-    "@__blood_heap_allocs",
-    "@__blood_buffer_copies",
-]
-
 /// Post-emit fail-closed guard for bare targets: refuses any emitted function body that
-/// referenced hosted TLS globals, `@llvm.threadlocal.address.p0`, or default `@malloc`/`@free`
-/// (covering `@budget(...)` deadlines, unwinds, atomic TID reads, captures, and C-string heap
-/// temporaries in one canonical place).
+/// referenced hosted TLS globals (from the canonical [[rt_shared_tls_syms]] registry),
+/// `@llvm.threadlocal.address.p0`, or default `@malloc`/`@free` (covering `@budget(...)`
+/// deadlines, unwinds, atomic TID reads, captures, and C-string heap temporaries in one
+/// canonical place).
 pub fn bare_check_emitted_ir(target: LlvmTarget, tls_refs: [str], sites: [EmitRow], ir: view str) fails { BodyGap } {
     let triple = target_profile(target).triple()
     if tls_refs.len() > 0 {
         fail BodyGap { reason: "target '${triple}' has no hosted TLS runtime (referenced ${tls_refs[0]})" }
     }
+    let shared_tls = rt_shared_tls_syms()
     for row in sites {
-        for bad in BARE_FORBIDDEN_SITE_SYMS {
-            if row.key == bad {
-                fail BodyGap { reason: "target '${triple}' has no hosted TLS runtime (referenced ${row.key})" }
-            }
+        if row.key == "@llvm.threadlocal.address.p0" || shared_tls.contains(row.key) {
+            fail BodyGap { reason: "target '${triple}' has no hosted TLS runtime (referenced ${row.key})" }
         }
     }
     if std.text.contains(ir, "@llvm.threadlocal.address.p0") {
