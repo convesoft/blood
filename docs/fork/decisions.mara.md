@@ -88,7 +88,7 @@ The fork runner parses the pinned seed tag and platform SHA-256 from .github/rel
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-FORK-CI |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Structural |
 | Contributes to | [GOAL-1](#01MB4E9M0VA08VR6Z5FR18FK3Z) |
 

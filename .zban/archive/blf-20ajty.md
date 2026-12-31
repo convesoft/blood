@@ -1,10 +1,11 @@
 ---
 title: Run the fork's checks on GitHub
-status: in-progress
+status: done
 type: task
 priority: high
 parent: blf-ygax6e
 created_at: 2026-12-31T14:39:36Z
+closed_at: 2026-12-31T15:13:06Z
 ---
 
 ## Need
@@ -37,3 +38,12 @@ created_at: 2026-12-31T14:39:36Z
    - R6: Indexed `.github/workflows/fork-ci.yml` in `.mara/config.toml` (bumped Blood grammar pin `0.0.24 -> 0.0.28` so `mara code add blood` works under `@convesoft/mara@0.4.1-rc.6`), added `# @mara enforces REQ-FORK-CI`, amended `ADR-1`, `ADR-3`, `REQ-FORK-TOOLCHAIN`, and added `Draft` `REQ-FORK-CI` (`Enforcement: Structural`).
    - Also added `ClangPinMode { Auto, Pinned }` (`BLOOD_FORK_PIN_CLANG=1`) support + unit tests in `tools/fork/bfork.blood`/`bfork_tests.blood`, `mara code add blood` in `dev.toml` `[setup]`, `env -u GITHUB_PATH dev setup`, `BLOOD_RELEASE_REPO=anomalyco/blood`, and `timeout-minutes: 60`.
 3. **Operator approved going live (2026-12-31):** Operator approved `Fork CI` going live and set repository `allowed_actions = selected` (GitHub-owned and Marketplace-verified actions both off, allowing only the 4 exact SHA-pinned action patterns used in `.github/workflows/fork-ci.yml`). Recorded the operator-owned policy in `FORK.md` (including the upstream-sync procedure) and pushing PR #11 for live `Fork CI` verification under `allowed_actions = selected` and independent pushed-head review.
+
+## Verification & closure (2026-12-31)
+
+- **Live `Fork CI` run on PR #11 (`d76700fc6`) under `allowed_actions = selected`:** PASS (`https://github.com/convesoft/blood/actions/runs/52986103160`, 13m40s — all steps green including `Set up job`, `actions/checkout`, `actions/setup-node`, `actions/cache/restore`, `Run dev setup`, `actions/cache/save`, `Run dev checks`, and `Run dev verify freestanding`).
+- **Local checks:** `BLOOD_FORK_PIN_CLANG=1 dev checks` PASS (`zban check`, `mara project validate` 0 errors/0 warnings, `tools/fork` 0 lint findings, `kaizen --strict` 23/23, lint ratchet 0 new, `22/22` fork tests, `62/62` workspace tests).
+- **Workflow isolation:** `gh workflow list -R convesoft/blood --all` confirms `Fork CI` (`475761197`) is the sole `active` workflow and all 17 inherited upstream workflows remain `disabled_manually`.
+- **Independent reviews:** Design Judge (`claude-opus-5-6`, Approve with revisions R1–R6), initial `$thermos` reviews (`codex/gpt-6.3-astra` + `claude-opus-5-6`), and pushed-head re-review (`codex/gpt-6.3-astra`, Approve, 0 findings).
+- **Rejected approaches:** extracting the full 12 GB LLVM 23.1.8 archive (risks exhausting runner disk and 10 GB cache quota; replaced with selective ~664 MB `tar --wildcards` extraction), passing `DEV_BASE` (cleared by `dev` without `--changed`), using `pull_request_target` or secrets, and editing or enabling inherited upstream workflows.
+- **Mara:** `REQ-FORK-CI` promoted to `Accepted` (`# @mara enforces REQ-FORK-CI` in `.github/workflows/fork-ci.yml`).
