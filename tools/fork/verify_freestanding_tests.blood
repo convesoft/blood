@@ -199,8 +199,9 @@ test "extract_rodata_sections, addr2line exact matchers, and count_symbol_call_s
     assert rsecs == [".rodata", ".rodata.str1.1", ".rodata.cst8"]
 
     // Boundary-crossing string at offset 0x481b and multiline continuation lines are caught in
-    // `readelf -p` without false-matching `File:` headers or bracketed literal text.
-    let clean_ro: str = "File: /work/diagpkg/libdiag_sym.a(foo.o)\n\nString dump of section '.rodata':\n NOTE: This section has relocations.\n  [     0]  ok_const\n"
+    // `readelf -p` without false-matching column-0 `File:` headers or letting indented `File:` /
+    // `NOTE:` continuation payloads terminate dump scanning.
+    let clean_ro: str = "File: /work/diagpkg/libdiag_sym.a(foo.o)\n\nString dump of section '.rodata':\n NOTE: This section has relocations against it, but these have NOT been applied to this dump.\n  [     0]  ok_const\n"
     assert rodata_dump_has_needle(clean_ro, ["lib.blood", "diagpkg"]) is .None
     let leaky_ro: str = "File: /work/x.a(bar.o)\n\nString dump of section '.rodata':\n  [  481b]  src/lib.blood\n"
     assert rodata_dump_has_needle(leaky_ro, ["lib.blood", "diagpkg"]) == .Some("lib.blood")
@@ -208,6 +209,10 @@ test "extract_rodata_sections, addr2line exact matchers, and count_symbol_call_s
     assert rodata_dump_has_needle(multiline_ro, ["lib.blood", "diagpkg"]) == .Some("diagpkg")
     let bracket_cont_ro: str = "File: /work/x.a(qux.o)\n\nString dump of section '.rodata':\n  [  1000]  header\n  [diagpkg] literal\n"
     assert rodata_dump_has_needle(bracket_cont_ro, ["lib.blood", "diagpkg"]) == .Some("diagpkg")
+    let indented_file_cont_ro: str = "File: /work/x.a(ind.o)\n\nString dump of section '.rodata':\n  [  1000]  help\n  File: example\n  [  1020]  src/lib.blood\n"
+    assert rodata_dump_has_needle(indented_file_cont_ro, ["lib.blood", "diagpkg"]) == .Some("lib.blood")
+    let indented_note_cont_ro: str = "File: /work/x.a(note.o)\n\nString dump of section '.rodata':\n  [  1000]  help\n  NOTE: diagpkg payload\n"
+    assert rodata_dump_has_needle(indented_note_cont_ro, ["lib.blood", "diagpkg"]) == .Some("diagpkg")
 
     let a2l: str = "__blood_trap_bounds\nlib.blood:60\nlib.blood:6 (discriminator 1)\n"
     assert addr2line_has_exact_symbol(a2l, "__blood_trap_bounds")

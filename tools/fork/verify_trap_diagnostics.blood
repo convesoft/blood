@@ -107,16 +107,15 @@ priv fn is_readelf_offset_header(raw: str, rb: u64) -> bool {
 pub fn rodata_dump_has_needle(readelf_p: str, needles: [str]) -> Option<str> {
     let in_dump: bool = false
     for raw in readelf_p.split("\n") {
-        let trimmed: str = std.text.trim(raw)
-        if trimmed.starts_with("File: ") || trimmed.starts_with("readelf:") {
+        if raw.starts_with("File: ") || raw.starts_with("readelf:") {
             in_dump = false
             continue
         }
-        if trimmed.starts_with("String dump of section ") {
+        if raw.starts_with("String dump of section ") {
             in_dump = true
             continue
         }
-        if !in_dump || trimmed.len() == 0u64 || trimmed.starts_with("NOTE: ") {
+        if !in_dump || raw.len() == 0u64 || raw.starts_with(" NOTE: This section has relocations") {
             continue
         }
         let rb_opt: Option<u64> = try {
