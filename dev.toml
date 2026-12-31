@@ -1,7 +1,7 @@
 format = 1
 
 [doctor]
-programs = ["git", "gh", "curl", "jq", "tar", "zstd", "clang", "zban", "mara"]
+programs = ["git", "gh", "curl", "jq", "tar", "zstd", "clang", "ld", "nm", "objdump", "readelf", "zban", "mara"]
 
 [setup]
 run = [
@@ -30,6 +30,10 @@ run = "target/fork/bfork check"
 [task.check.variant.assumptions]
 run = ["zban check", "mara project validate"]
 weight = "light"
+
+[task.verify.variant.freestanding]
+run = "target/fork/bfork verify freestanding"
+needs = ["build"]
 
 [task.checks]
 needs = ["check", { task = "check", variant = "assumptions" }, { task = "test", variant = "after-check" }]

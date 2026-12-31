@@ -1,0 +1,149 @@
+/// Unit tests for `tools/fork/verify_freestanding.blood` analyzers and negative controls.
+namespace blood_fork
+
+/// @mara verifies REQ-FREESTANDING-ISA-ABI
+test "line_has_redzone_access catches plain and indexed negative %rsp displacements and ignores positive ones" {
+    assert line_has_redzone_access("mov    %rdi,-0x8(%rsp)")
+    assert line_has_redzone_access("movq   $0x1,-0x78(%rsp)")
+    assert line_has_redzone_access("lea    -16(%rsp),%rax")
+    assert line_has_redzone_access("mov    %rsi,-0x48(%rsp,%rax,8)")
+    assert line_has_redzone_access("add    -8(%rsp,%rcx,4),%rax")
+    assert !line_has_redzone_access("mov    0x8(%rsp),%rax")
+    assert !line_has_redzone_access("mov    0x48(%rsp,%rax,8),%rsi")
+    assert !line_has_redzone_access("mov    -0x48(%rbp,%rax,8),%rsi")
+    assert !line_has_redzone_access("mov    (%rsp),%rax")
+    assert !line_has_redzone_access("sub    $0x40,%rsp")
+}
+
+/// @mara verifies REQ-FREESTANDING-ISA-ABI
+test "audit_disassembly passes clean GPR kernel code and flags redzone, SIMD, x87, TLS, cpuid, and syscall" {
+    let clean: str = """
+0000000000000000 <kern_fn>:
+   0:\tpush   %rbp
+   1:\tmov    %rsp,%rbp
+   4:\tsub    $0x40,%rsp
+   8:\tmov    %rdi,0x8(%rsp)
+   d:\tadd    %rsi,%rdi
+  10:\tmov    %rdi,%rax
+  13:\tleave
+  14:\tret
+"""
+    let ok: DisasmAudit = audit_disassembly(clean)
+    assert ok.instructions == 8u64
+    assert ok.is_clean()
+
+    let dirty: str = """
+0000000000000000 <bad_fn>:
+   0:\tmov    %rdi,-0x10(%rsp)
+   4:\tmov    %rsi,-0x48(%rsp,%rax,8)
+   8:\tvmovdqu %ymm0,(%rdi)
+   c:\tfldz
+   e:\txsavec64 (%rdi)
+  12:\tcpuid
+  14:\tmov    %fs:0x28,%rax
+  1d:\tsyscall
+  1f:\tsysenter
+  21:\tcall   0 <__stack_chk_fail>
+"""
+    let bad: DisasmAudit = audit_disassembly(dirty)
+    assert !bad.is_clean()
+    assert bad.redzone == 2u64
+    assert bad.vector_fp_cpuid == 4u64
+    assert bad.tls_segment == 1u64
+    assert bad.syscall_bad_chk == 3u64
+    assert bad.first_violation is .Some(_)
+
+    let sliced: str = extract_disasm_for_symbol_substr("${clean}\n${dirty}", "bad_fn")
+    let sliced_audit: DisasmAudit = audit_disassembly(sliced)
+    assert sliced_audit.instructions == 10u64
+    assert sliced_audit.redzone == 2u64
+}
+
+/// @mara verifies REQ-FREESTANDING-NO-HOST-RT
+/// @mara verifies REQ-FREESTANDING-TRAPS
+test "audit_undef_symbols allows declared services and rejects host runtime symbols" {
+    let nm_ok: str = "foo.o:\n                 U fill\n                 U sink\n                 U __blood_trap_bounds_check\n"
+    let errs_ok: Vec<str> = audit_undef_symbols(nm_ok, ["fill", "sink", "__blood_trap_bounds_check"])
+    assert errs_ok.len() == 0u64
+
+    let nm_bad: str = "bar.o:\n                 U fill\n                 U dprintf\n                 U pthread_mutex_lock\n"
+    let errs_bad: Vec<str> = audit_undef_symbols(nm_bad, ["fill"])
+    assert errs_bad.len() == 2u64
+    assert errs_bad.contains("dprintf")
+    assert errs_bad.contains("pthread_mutex_lock")
+}
+
+/// @mara verifies REQ-FREESTANDING-ISA-ABI
+/// @mara verifies REQ-FREESTANDING-NO-HOST-RT
+test "audit_bare_ir validates per-group noredzone and general-regs-only and rejects probe-stack, TLS, ctors, and stdio calls" {
+    let good_ir: str = """
+define void @f() #0 { ret void }
+define void @t() #1 { unreachable }
+attributes #0 = { nounwind noredzone "target-cpu"="x86-64" "target-features"="-x87,-mmx,-sse" }
+attributes #1 = { cold noreturn nounwind noredzone "target-cpu"="x86-64" "target-features"="-x87,-mmx,-sse" }
+"""
+    assert audit_bare_ir(good_ir).len() == 0u64
+
+    let split_bad_ir: str = """
+define void @f() #0 { ret void }
+define void @t() #1 { unreachable }
+define void @g() #2 { %x = call i32 @fflush(ptr null)
+  %y = call i32 (ptr, ...) @printf(ptr null)
+  ret void }
+attributes #0 = { nounwind noredzone "target-cpu"="x86-64" "target-features"="-x87,-mmx,-sse" }
+attributes #1 = { cold noreturn nounwind noredzone }
+attributes #2 = { nounwind "target-cpu"="x86-64" "target-features"="-x87,-mmx,-sse" }
+"""
+    let split_errs: Vec<str> = audit_bare_ir(split_bad_ir)
+    assert split_errs.len() == 4u64
+
+    let bad_ir: str = """
+@__blood_rt_tls = thread_local global i64 0
+@llvm.global_ctors = appending global [0 x { i32, ptr, ptr }] []
+define void @f() #0 { ret void }
+attributes #0 = { nounwind "probe-stack"="inline-asm" "target-cpu"="x86-64-v3" }
+"""
+    let errs: Vec<str> = audit_bare_ir(bad_ir)
+    assert errs.len() >= 4u64
+}
+
+/// @mara verifies REQ-FREESTANDING-LINK-ABI
+test "audit_bare_header enforces freestanding includes, required prototypes, and absent host hooks" {
+    let good_hdr: str = """
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+extern uint64_t cb_only_entry(uint64_t a, uint64_t b);
+"""
+    assert audit_bare_header(good_hdr, ["uint64_t cb_only_entry(uint64_t a, uint64_t b);"]).len() == 0u64
+
+    let bad_hdr: str = """
+#include <stdint.h>
+extern void blood_thread_enter(void);
+"""
+    let errs: Vec<str> = audit_bare_header(bad_hdr, ["uint64_t cb_only_entry(uint64_t a, uint64_t b);"])
+    assert errs.len() >= 4u64
+}
+
+/// @mara verifies REQ-FREESTANDING-NO-HOST-RT
+/// @mara verifies REQ-FREESTANDING-TRAPS
+test "audit_archive_undef_symbols permits intra-archive bare runtime defs and rejects hosted symbols" {
+    let nm_def: str = """
+rt.o:
+0000000000000000 T __blood_trap_bounds_check
+0000000000000000 T __blood_trap_heap_budget_exceeded
+0000000000000000 B __blood_buf_empty
+"""
+    let nm_u: str = """
+user.o:
+                 U fill
+                 U __blood_trap_bounds_check
+                 U __blood_trap_heap_budget_exceeded
+                 U __blood_arena_cap
+                 U malloc
+"""
+    let bad: Vec<str> = audit_archive_undef_symbols(nm_u, nm_def, ["fill"])
+    assert bad.len() == 2u64
+    assert bad.contains("__blood_arena_cap")
+    assert bad.contains("malloc")
+}
