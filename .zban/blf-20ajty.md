@@ -25,7 +25,7 @@ created_at: 2026-12-31T14:39:36Z
 - Read-only permissions, no secrets, actions pinned by full commit SHA, and SHA-256-verified cached Clang driver.
 - Stop before turning Actions on for the fork or merging while any upstream workflow is active; wait for operator approval.
 
-## Progress (stopped at Step 4 awaiting operator approval)
+## Progress
 
 1. **Disabled all 17 inherited upstream workflows on `convesoft/blood`** via `gh workflow disable <id> --repo convesoft/blood` and verified via `gh workflow list -R convesoft/blood --all` that all 17 show `disabled_manually` BEFORE opening PR #11. Zero upstream workflows ran, zero releases exist, and zero deployments exist.
 2. **Independent Design Judge (`claude-opus-5-6`):** verdict `Approve with revisions` (R1–R6). All revisions applied:
@@ -36,4 +36,4 @@ created_at: 2026-12-31T14:39:36Z
    - R5: Added hardened 5-step upstream-sync workflow-safety procedure in `FORK.md` (diff `.github/workflows/` -> disable Actions -> push/merge new workflows while Actions is off -> compare against `gh workflow list --all` and disable every non-`Fork CI` workflow before re-enabling -> re-verify after re-enabling and PR events).
    - R6: Indexed `.github/workflows/fork-ci.yml` in `.mara/config.toml` (bumped Blood grammar pin `0.0.24 -> 0.0.28` so `mara code add blood` works under `@convesoft/mara@0.4.1-rc.6`), added `# @mara enforces REQ-FORK-CI`, amended `ADR-1`, `ADR-3`, `REQ-FORK-TOOLCHAIN`, and added `Draft` `REQ-FORK-CI` (`Enforcement: Structural`).
    - Also added `ClangPinMode { Auto, Pinned }` (`BLOOD_FORK_PIN_CLANG=1`) support + unit tests in `tools/fork/bfork.blood`/`bfork_tests.blood`, `mara code add blood` in `dev.toml` `[setup]`, `env -u GITHUB_PATH dev setup`, `BLOOD_RELEASE_REPO=anomalyco/blood`, and `timeout-minutes: 60`.
-3. **Paused awaiting operator approval:** PR #11 (`0d0b479ed`) is open and unmerged; opening PR #11 triggered one read-only `Fork CI` run (`52984799294`) while all 17 upstream workflows stayed `disabled_manually`. Doc/sync-procedure fixes and `bfork.blood` polish are prepared locally only (not pushed, not merged, Actions settings untouched) while waiting for the operator's answer.
+3. **Operator approved going live (2026-12-31):** Operator approved `Fork CI` going live and set repository `allowed_actions = selected` (GitHub-owned and Marketplace-verified actions both off, allowing only the 4 exact SHA-pinned action patterns used in `.github/workflows/fork-ci.yml`). Recorded the operator-owned policy in `FORK.md` (including the upstream-sync procedure) and pushing PR #11 for live `Fork CI` verification under `allowed_actions = selected` and independent pushed-head review.
