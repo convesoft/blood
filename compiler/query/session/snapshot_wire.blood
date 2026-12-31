@@ -1370,9 +1370,9 @@ priv fn close_unit_digests_all(units: [FinalUnit], unit_indices: [u64], unit_has
 
 /// Mirror `finish_bind_runtime`'s unmet-runtime check solely across delta-updated units; clean
 /// units already passed when the manifest was sealed.
-priv fn close_check_dirty_runtime(units: [FinalUnit], dirty_indices: [u64], runtime: [FinalRuntime], nominals: Map<blood.link.LayoutId, blood.link.NominalLayout>) -> bool {
+priv fn close_check_dirty_runtime(units: [FinalUnit], dirty_indices: [u64], runtime: [FinalRuntime], nominals: Map<blood.link.LayoutId, blood.link.NominalLayout>, policy: CloseRuntimePolicy = .RequireAll) -> bool {
     let bound = Set.with_capacity<str>(runtime.len())
     for r in runtime { let _ = bound.insert(r.name.clone()) }
-    (try finish_unmet_runtime(units, .Some(dirty_indices), bound, nominals)).ok()
+    (try close_missing_runtime_in(units, dirty_indices, bound, nominals, policy)).ok()
         is .Some(missing) && missing.len() == 0
 }

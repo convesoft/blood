@@ -3847,3 +3847,28 @@ test "cli_parse: build validates --wasm-stack-size syntax, bounds, target, and c
     assert has_flag_token(bh, "--wasm-stack-size")
     assert bh.contains("1048576") && bh.contains("4294901760") && bh.contains("16 MiB") && bh.contains("fixed 1 MiB emitter limit")
 }
+
+test "build refuses --lto thin|full and --rt-prefix on bare targets while admitting --lto off" {
+    for alias in ["x86_64-unknown-none", "none-x64", "x86_64-unknown-none-elf"] {
+        for mode in ["thin", "full"] {
+            let msg = try {
+                let _ = pa(["build", "app", "-o", "lib.a", "--target", alias.clone(), "--emit", "staticlib", "--lto", mode.clone()])?
+                ""
+            } catch {
+                e => if e is CliError.BadOperand { verb: "build", arg: "--lto", refusal: true, .. } { cli_error_message(e) } else { "" }
+            }
+            assert msg.contains("not supported on bare target")
+        }
+        let pfx_msg = try {
+            let _ = pa(["build", "app", "-o", "lib.a", "--target", alias.clone(), "--emit", "staticlib", "--rt-prefix", "kern"])?
+            ""
+        } catch {
+            e => if e is CliError.BadOperand { verb: "build", arg: "--rt-prefix", refusal: true, .. } { cli_error_message(e) } else { "" }
+        }
+        assert pfx_msg.contains("not supported on bare target")
+        match pa(["build", "app", "-o", "lib.a", "--target", alias.clone(), "--emit", "staticlib", "--lto", "off"])?.cmd {
+            Command.Build { kind, lto, .. } => assert kind is blood.drive_core.LinkKind.StaticLib && lto is .Some(blood.drive_core.LtoMode.Off)
+            _ => assert false
+        }
+    }
+}

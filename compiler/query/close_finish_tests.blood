@@ -1015,3 +1015,68 @@ test "close_check_dirty_runtime requires runtime for RuntimeCell kinds and fails
     let enum_fu = cft_type_final(h, [compiler.BirTypeNode.Unit, compiler.BirTypeNode.Enum { def: 0 }])?
     assert !close_check_dirty_runtime([enum_fu], [0], [], noms)
 }
+
+test "bare runtime policy strips eager runtime roots, admits static str, and refuses Buf or recursive-cell enums" {
+    let linux_target = CloseTarget {
+        triple: "x86_64-unknown-linux-gnu",
+        runtime: [RuntimeRoot { name: "std.rt.buf_flush", id: blood_core.DefId { hi: 1, lo: 1 } }],
+    }
+    let bare_target = CloseTarget {
+        triple: "x86_64-unknown-none",
+        runtime: [RuntimeRoot { name: "std.rt.buf_flush", id: blood_core.DefId { hi: 1, lo: 1 } }],
+    }
+    assert close_emit_target(linux_target).runtime.len() == 1
+    assert close_emit_target(bare_target).runtime.len() == 0
+
+    let bare_policy = close_runtime_policy_for("x86_64-unknown-none")
+    let linux_policy = close_runtime_policy_for("x86_64-unknown-linux-gnu")
+    assert bare_policy is .OmitBareStrFlush && linux_policy is .RequireAll
+
+    // Static-str unit closes with empty runtime on bare, but still requires runtime helpers on Linux.
+    let str_fu = cft_type_final(cft_hash(9901), [compiler.BirTypeNode.Unit, compiler.BirTypeNode.Str])?
+    let (bare_rt, bare_map) = finish_bind_runtime([str_fu.clone()], Map.new(), [], Map.new(), bare_policy)?
+    assert bare_rt.len() == 0 && bare_map.len() == 0
+    assert close_check_dirty_runtime([str_fu.clone()], [0], [], Map.new(), bare_policy)
+    assert !close_check_dirty_runtime([str_fu.clone()], [0], [], Map.new(), linux_policy)
+    assert try { let _ = finish_bind_runtime([str_fu], Map.new(), [], Map.new(), linux_policy)?; false } catch {
+        CloseFinishFault.MissingRuntime { .. } => true
+        _ => ?
+    }
+
+    // Buf unit is refused on bare, naming the missing buffer helper.
+    let buf_fu = cft_type_final(cft_hash(9902), [compiler.BirTypeNode.Unit, compiler.BirTypeNode.Buf { elem: 0 }])?
+    assert !close_check_dirty_runtime([buf_fu.clone()], [0], [], Map.new(), bare_policy)
+    let buf_missing = try { let _ = finish_bind_runtime([buf_fu], Map.new(), [], Map.new(), bare_policy)?; "" } catch {
+        CloseFinishFault.MissingRuntime { missing } => std.text.join(missing, ",")
+        _ => ?
+    }
+    assert buf_missing.contains("std.rt.buf_free_sized")
+
+    // Recursive-cell enum nominal is refused on bare as well.
+    let rh = cft_hash(9903)
+    let rid = blood.link.layout_id_content(rh)
+    let rec_enum = blood.link.NominalLayout.Enum {
+        id: rid,
+        variants: [
+            compiler.BirVariantDef { name: "End", fields: [], field_ranges: [] },
+            compiler.BirVariantDef { name: "More", fields: [compiler.BirField { name: "next", ty: 1 }], field_ranges: [Option.None] },
+        ],
+        group: [rid],
+        types: [compiler.BirTypeNode.Unit, compiler.BirTypeNode.Enum { def: 0 }],
+        defs: [rid],
+    }
+    let rec_noms = Map.new<blood.link.LayoutId, blood.link.NominalLayout>()
+    rec_noms.insert(rid, rec_enum)
+    let rec_fu = cft_type_final(rh, [compiler.BirTypeNode.Unit, compiler.BirTypeNode.Enum { def: 0 }])?
+    assert !close_check_dirty_runtime([rec_fu.clone()], [0], [], rec_noms, bare_policy)
+    let rec_missing = try { let _ = finish_bind_runtime([rec_fu], Map.new(), [], rec_noms, bare_policy)?; "" } catch {
+        CloseFinishFault.MissingRuntime { missing } => std.text.join(missing, ",")
+        _ => ?
+    }
+    assert rec_missing.contains("std.rt.buf_free_sized")
+
+    // `bare_missing_runtime_reason` stays clear for str/flush bits and names missing buf helpers.
+    assert bare_missing_runtime_reason("x86_64-unknown-none", bare_policy, blood.link.rt_str_flush_bits()) is .None
+    let buf_why = bare_missing_runtime_reason("x86_64-unknown-none", bare_policy, blood.link.rt_buf_flush_bits()) ?? ""
+    assert buf_why.contains("x86_64-unknown-none") && buf_why.contains("std.rt.buf_free_sized")
+}

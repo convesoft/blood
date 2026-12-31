@@ -781,7 +781,7 @@ priv fn close_try_delta_snapshot_body(
         runtime.push(FinalRuntime { name: move name, id, unit_index })
     }
     if dirty_indices.len() != 0 {
-        if !close_check_dirty_runtime(units.view_of(), dirty_indices.view_of(), runtime.view_of(), nominals) { close_set_miss(mut cache, .RefsChanged); return .None }
+        if !close_check_dirty_runtime(units.view_of(), dirty_indices.view_of(), runtime.view_of(), nominals, close_runtime_policy_for(inputs.request.target)) { close_set_miss(mut cache, .RefsChanged); return .None }
     }
     let sigs = blood.Sigs {
         lineages: move sw.lineages, slot: move sw.slot, defs: move sw.defs, sigs: move sw.sigs

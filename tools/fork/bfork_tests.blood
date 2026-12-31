@@ -95,12 +95,21 @@ test "filter_changed_workspace_blood keeps only workspace Blood paths" {
         "tools/fork/bfork.blood",
         "compiler/codegen/target_profile.blood",
         "std/os.blood",
+        "pkg/http/client.blood",
+        "apps/bdev/main.blood",
         "docs/fork/decisions.mara.md",
     ]
     let kept: Vec<str> = filter_changed_workspace_blood(lines.view_of())
-    assert kept.len() == 2u64
+    assert kept.len() == 4u64
     assert kept[0u64] == "compiler/codegen/target_profile.blood"
     assert kept[1u64] == "std/os.blood"
+    assert kept[2u64] == "pkg/http/client.blood"
+    assert kept[3u64] == "apps/bdev/main.blood"
+
+    let unratcheted: Vec<str> = filter_changed_unratcheted_blood(kept.view_of())
+    assert unratcheted.len() == 2u64
+    assert unratcheted[0u64] == "pkg/http/client.blood"
+    assert unratcheted[1u64] == "apps/bdev/main.blood"
 }
 
 /// @mara verifies REQ-FORK-TOOLCHAIN

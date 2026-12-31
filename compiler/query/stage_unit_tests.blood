@@ -1475,3 +1475,26 @@ test "prepare_unit exempts PerfCounter.Steps for UNIT_FLAG_ENGINE_BOUND and pres
         }
     }
 }
+
+test "refine_unit_utf8_needs clears over-approximated Utf8 on plain C calls and preserves NullableCStr returns" {
+    let utf8 = blood.link.rt_need_bit(.Utf8)
+    let env = blood.link.DirectEmitEnv {}
+    let types: Vec<compiler.BirTypeNode> = [.Unit, .Scalar { scalar: .I64 }, .Str]
+    let ret = compiler.BirTerminator.Return { value: 0, origin: Option.None }
+
+    // A plain CCall without UTF-8 validation drops the open over-approximated Utf8 bit.
+    let plain_call = su_void_ccall("bare_c_helper", compiler.FfiKind.Plain)
+    let plain_fn = su_probe_fn([0u32], [plain_call, compiler.BirOp.Const { dst: 0, value: compiler.BirLiteral.Unit }], ret, 0u32)
+    let plain_dec = blood.link.DecodedClosed { function: move plain_fn, types: types.clone(), refs: [], process: .Absent }
+    assert (refine_unit_utf8_needs(env, plain_dec, utf8) & utf8) == 0u64
+
+    // A CCall returning NullableCStr keeps RtNeed.Utf8 required after refinement.
+    let cstr_sig = compiler.CSignature {
+        symbol: "c_name", kind: compiler.FfiKind.Plain, params: [], ret: compiler.CRet.NullableCStr,
+        errno: false, variadic_from: Option.None, callbacks: [],
+    }
+    let cstr_call = compiler.BirOp.CCall { dst: 2, errno: Option.None, sig: cstr_sig, args: [] }
+    let cstr_fn = su_probe_fn([0u32, 1u32, 2u32], [cstr_call, compiler.BirOp.Const { dst: 0, value: compiler.BirLiteral.Unit }], ret, 0u32)
+    let cstr_dec = blood.link.DecodedClosed { function: move cstr_fn, types, refs: [], process: .Absent }
+    assert (refine_unit_utf8_needs(env, cstr_dec, utf8) & utf8) == utf8
+}

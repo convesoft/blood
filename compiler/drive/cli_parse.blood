@@ -717,6 +717,24 @@ priv fn parse_verb_operands(kind: CommandVerb, verb: str, split: SplitFlags) -> 
                                 fail CliError.BadOperand { verb: verb.clone(), arg: flag, want: reason, refusal: true }
                             }
                         }
+                        if parsed_target is .Some(bt) && bt.is_bare() {
+                            if lto is .Some(mode) && !(mode is .Off) {
+                                fail CliError.BadOperand {
+                                    verb: verb.clone(),
+                                    arg: "--lto",
+                                    want: "--lto is not supported on bare target '${bt.triple()}' (no bare ELF prelinker)",
+                                    refusal: true,
+                                }
+                            }
+                            if rt_prefix != "" {
+                                fail CliError.BadOperand {
+                                    verb: verb.clone(),
+                                    arg: "--rt-prefix",
+                                    want: "--rt-prefix is not supported on bare target '${bt.triple()}' (requires hosted ELF prelink)",
+                                    refusal: true,
+                                }
+                            }
+                        }
                     }
                     let wasm_stack_size: Option<u32> = match split.values.lookup("--wasm-stack-size") {
                         .Some(raw) => {

@@ -1114,8 +1114,20 @@ test "K2 build targets admit wasm, Apple app, library, header, IR and state flag
     for ok in ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl", "linux-x64", "linux-arm64"] {
         assert qv2_link_refusal(.StaticLib, ok, Option.None) is Option.None
     }
+    for bare in ["none-x64", "x86_64-unknown-none", "x86_64-unknown-none-elf"] {
+        assert qv2_link_refusal(.StaticLib, bare, Option.None) is Option.None
+        assert qv2_link_refusal(.StaticLib, bare, Option.Some("app.h")) is Option.None
+    }
+    for kind in [
+        blood.drive_core.LinkKind.Executable,
+        blood.drive_core.LinkKind.CDylib,
+        blood.drive_core.LinkKind.Dylib,
+        blood.drive_core.LinkKind.HostExport,
+    ] {
+        assert qv2_link_refusal(kind, "x86_64-unknown-none", .None) is .Some
+    }
     let win_rule = qv2_link_refusal(.StaticLib, "windows-x64", Option.None)
-    assert win_rule is Option.Some(why) && why == "--staticlib is supported for arm64 Apple and Linux ELF targets only; 'windows-x64' is not supported"
+    assert win_rule is Option.Some(why) && why == "--staticlib is supported for arm64 Apple, Linux ELF and bare ELF targets only; 'windows-x64' is not supported"
     assert qv2_link_refusal(.StaticLib, "wasm32-unknown-unknown", Option.None) is Option.Some(_)
     for wasm in [
         "wasm32-unknown-unknown", "wasm32-wasip1", "wasm32-unknown", "wasm32-wasi",

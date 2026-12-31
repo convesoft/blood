@@ -1113,6 +1113,7 @@ test "drive test_runner: direct ld gates on clang, lld and BLOOD_DIRECT_LD witho
     assert !link_can_use_direct_ld(WASM32_UNKNOWN, "clang", LinkLld.Versioned { ver: 23 })
     assert !link_can_use_direct_ld(ANDROID_ARM64, "clang", LinkLld.Versioned { ver: 23 })
     assert !link_can_use_direct_ld(ANDROID_ARM64, "/ndk/bin/clang", LinkLld.At { path: "/ndk/bin/ld.lld" })
+    assert !link_can_use_direct_ld(NONE_X64, "clang", LinkLld.Versioned { ver: 23 })
     // The package's .deplibs section type is `SHT_LLVM_DEPENDENT_LIBRARIES` (`LOOS+0xfff4c04`).
     assert binfmt.SHT_LLVM_DEPENDENT_LIBRARIES == 0x6fff_4c04u32
 }

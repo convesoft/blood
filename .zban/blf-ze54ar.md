@@ -35,3 +35,9 @@ Normative product intent lives in `docs/fork/freestanding.mara.md`:
   - [convesoft/bor/experiments/blood/README.md](https://github.com/convesoft/bor/blob/main/experiments/blood/README.md): four checked-transfer callbacks (`slice_trap`, `slice_local`, `loop_trap`, `loop_local`) and hosted equivalence suite (49 slice pairs, 9 loop cases).
   - Related Bor issues: [convesoft/bor/.zban/bor-g6ax28.md](https://github.com/convesoft/bor/blob/main/.zban/bor-g6ax28.md) (kernel policy migration epic), [convesoft/bor/.zban/bor-q91rm0.md](https://github.com/convesoft/bor/blob/main/.zban/bor-q91rm0.md) (host-dependency tracing), and [convesoft/bor/.zban/bor-hsq3s0.md](https://github.com/convesoft/bor/blob/main/.zban/bor-hsq3s0.md) (measuring Blood compiler changes).
   - Cross-project Mara mapping, downstream verification/adoption handoff, and the compiler-limitation feedback loop are documented in `docs/fork/freestanding.mara.md`.
+
+## Architectural direction (preferred starting points, subject to engineering validation)
+
+- **Heap allocation:** Defer a general-purpose kernel allocator until a concrete workload requires one. Preserve the non-allocating freestanding subset and reject unsupported dependencies clearly.
+- **Upstream compatibility:** Minimize divergence, reuse existing compiler abstractions, and preserve a practical path back to official upstream releases.
+- **Handoff from `blf-907xeq`:** Because `std/rt/*.blood` calls `std.os.target()` (which fails closed on `os_tag = 4` under the 4-variant `v0.0.27` seed bridge), `blf-907xeq` lands the minimal bare emit-closure boundary (`close_emit_target`, `CloseRuntimePolicy.OmitBareStrFlush`, `push_noop_crash_stubs`, `RUNTIME_COMMON_C_DECLS`) so bare `--emit staticlib` and `--emit ir` work end-to-end while keeping `TargetProfile.is_freestanding() == false`. `blf-f6t6ky` replaces that interim hosted `write_unit_runtime` unit with a genuine zero-libc, zero-TLS 64-bit freestanding runtime unit.

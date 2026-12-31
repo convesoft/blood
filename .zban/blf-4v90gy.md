@@ -84,3 +84,9 @@ Non-goals:
 ## Relevant Mara IDs
 
 - `GOAL-2`, `REQ-FREESTANDING-ISA-ABI`, `REQ-FREESTANDING-HOSTED-PARITY`, `ADR-5`, `ADR-6`, `RISK-REDZONE-AUDIT-GAP`
+
+## Architectural direction (preferred starting points, subject to engineering validation)
+
+- **Relocation and code model:** Preserve configurability. Evaluate PIC and non-PIC against actual kernel and firmware linking requirements before choosing defaults. Krona currently relies on PIC for UEFI relocation.
+- **Red-zone discipline:** Require explicit verification with negative controls. Bor's current instruction checker (`tools/insn_check.py`) does not detect red-zone accesses; its official 0.0.28 baseline recorded 270 leaf red-zone accesses with kernel interrupts disabled. The freestanding target must eliminate this dependency.
+- **Upstream compatibility:** Minimize divergence, reuse existing compiler abstractions (`compiler/codegen/simd_target.blood`, `compiler/llvm/runtime/sigs.blood`), and preserve a practical path back to official upstream releases.

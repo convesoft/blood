@@ -409,15 +409,15 @@ pub fn apple_xcrun_find(tool: str, fallback: str) -> str needs { std.os.Libc } {
     apple_xcrun_find_opt(tool) ?? fallback
 }
 
-/// Why a static archive refused: only arm64 Apple Mach-O and Linux ELF targets are supported,
-/// an archive cannot carry a package's link-only inputs (those belong to the linking binary), and
-/// Apple `ld -r` drops DWARF from LTO inputs (leaving dangling `N_OSO` entries such as `/tmp/lto.o`).
+/// Why a static archive refused: only arm64 Apple Mach-O, Linux ELF, and bare ELF targets are
+/// supported, an archive cannot carry a package's link-only inputs (those belong to the linking
+/// binary), and Apple `ld -r` drops DWARF from LTO inputs (leaving dangling `N_OSO` entries such as `/tmp/lto.o`).
 priv fn link_static_archive_unsupported(plan: view LinkPlan, inputs: LinkInputs) -> Option<str> needs { std.os.Libc } {
     let target = plan.target
     let is_apple = target.obj_format() is compiler.ObjFormat.MachO
-    let is_linux = link_is_linux_elf(target)
-    if !is_apple && !is_linux {
-        return Option<str>.Some("static archives are supported for arm64 Apple and Linux ELF targets only; target '${target.triple()}' has no static archive writer")
+    let is_elf_archive = link_is_elf_archive(target)
+    if !is_apple && !is_elf_archive {
+        return Option<str>.Some("static archives are supported for arm64 Apple, Linux ELF and bare ELF targets only; target '${target.triple()}' has no static archive writer")
     }
     if is_apple && !link_is_apple_arm64(target) {
         return Option<str>.Some("static archives support Blood's arm64 Apple slices only (macos-arm64, ios-arm64, ios-sim-arm64, maccatalyst-arm64, tvos-arm64, tvos-sim-arm64, visionos-arm64, visionos-sim-arm64, watchos-arm64, watchos-sim-arm64); target '${target.triple()}' is not one of them")
@@ -582,7 +582,7 @@ priv fn apple_macho_platform(os: compiler.TargetOsKind) -> Option<u32> {
         .WatchOsSimulator => .Some(9)
         .VisionOs => .Some(11)
         .VisionOsSimulator => .Some(12)
-        .Linux | .Windows | .Wasi | .Unknown | .Android => .None
+        .Linux | .Windows | .Wasi | .Unknown | .Android | .Bare => .None
     }
 }
 
@@ -699,7 +699,7 @@ priv fn staticlib_prelink_argv(spec: StaticlibPrelinkSpec, lto: Option<ApplePrel
 /// use the selected Apple `libtool`, first running `ld -r` when `--rt-prefix` or LTO is active
 /// (lowering ThinLTO/FullLTO bitcode to a native Mach-O `prelink.o` with the compiler driver's
 /// matching `libLTO.dylib`, staged under a fixed basename inside an exclusive directory so no pid
-/// or nonce leaks into the archive header). Linux ELF targets delegate to
+/// or nonce leaks into the archive header). Linux and bare ELF targets delegate to
 /// [[link_elf_static_archive]]. The binary linking the archive supplies system libraries, the SDK,
 /// and any code signature.
 pub fn link_static_archive(plan: LinkPlan, inputs: LinkInputs, cc_path: str, scratch: LinkScratch, started_ns: u64) -> LinkReceipt needs { std.os.Libc } fails { std.os.Errno, LinkFault } {
