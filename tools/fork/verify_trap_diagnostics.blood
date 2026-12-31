@@ -85,20 +85,50 @@ pub fn extract_rodata_sections(readelf_s: str) -> Vec<str> {
     seen
 }
 
-/// Checks decoded `readelf -p <section>` string-dump entries (`  [  <hex>]  <text>`) for any
-/// forbidden substring in `needles`, ignoring `File:` and `String dump` headers and avoiding
-/// 16-byte `objdump -s` row wrapping that splits strings across line boundaries.
+priv fn is_readelf_offset_header(raw: str, rb: u64) -> bool {
+    if !raw.starts_with("  [") || rb <= 3u64 { return false }
+    let saw_hex: bool = false
+    for i in 3u64..rb {
+        let b: u8 = raw.byte(i)
+        if b == ' ' { continue }
+        if is_ascii_digit(b) || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F') {
+            saw_hex = true
+        } else {
+            return false
+        }
+    }
+    saw_hex
+}
+
+/// Checks decoded `readelf -p <section>` string-dump entries — including unbracketed multiline
+/// continuation lines — for any forbidden substring in `needles`, ignoring `File:`, `readelf:`,
+/// `String dump of section`, and `NOTE:` headers and avoiding 16-byte `objdump -s` row wrapping.
 /// @mara verifies REQ-FREESTANDING-TRAP-DIAG
 pub fn rodata_dump_has_needle(readelf_p: str, needles: [str]) -> Option<str> {
+    let in_dump: bool = false
     for raw in readelf_p.split("\n") {
         let trimmed: str = std.text.trim(raw)
-        if !trimmed.starts_with("[") { continue }
-        let rb: u64 = try {
-            std.text.find(trimmed, "]")?
-        } catch {
-            NotFound {} => continue,
+        if trimmed.starts_with("File: ") || trimmed.starts_with("readelf:") {
+            in_dump = false
+            continue
         }
-        let content: str = trimmed[(rb + 1u64)..trimmed.len()].clone()
+        if trimmed.starts_with("String dump of section ") {
+            in_dump = true
+            continue
+        }
+        if !in_dump || trimmed.len() == 0u64 || trimmed.starts_with("NOTE: ") {
+            continue
+        }
+        let rb_opt: Option<u64> = try {
+            .Some(std.text.find(raw, "]")?)
+        } catch {
+            NotFound {} => .None,
+        }
+        let content: str = if rb_opt is .Some(rb) && is_readelf_offset_header(raw, rb) {
+            raw[(rb + 1u64)..raw.len()].clone()
+        } else {
+            raw.clone()
+        }
         for needle in needles {
             if content.contains(needle) {
                 return .Some(needle.clone())
