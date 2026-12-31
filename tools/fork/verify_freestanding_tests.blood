@@ -80,18 +80,22 @@ test "audit_bare_ir validates per-group noredzone and general-regs-only and reje
 define void @f() #0 { ret void }
 define void @t() #1 { unreachable }
 attributes #0 = { nounwind noredzone "target-cpu"="x86-64" "target-features"="-x87,-mmx,-sse" }
-attributes #1 = { cold noreturn nounwind noredzone }
+attributes #1 = { cold noreturn nounwind noredzone "target-cpu"="x86-64" "target-features"="-x87,-mmx,-sse" }
 """
     assert audit_bare_ir(good_ir).len() == 0u64
 
     let split_bad_ir: str = """
 define void @f() #0 { ret void }
-define void @g() #2 { %x = call i32 @fflush(ptr null)\n ret void }
+define void @t() #1 { unreachable }
+define void @g() #2 { %x = call i32 @fflush(ptr null)
+  %y = call i32 (ptr, ...) @printf(ptr null)
+  ret void }
 attributes #0 = { nounwind noredzone "target-cpu"="x86-64" "target-features"="-x87,-mmx,-sse" }
+attributes #1 = { cold noreturn nounwind noredzone }
 attributes #2 = { nounwind "target-cpu"="x86-64" "target-features"="-x87,-mmx,-sse" }
 """
     let split_errs: Vec<str> = audit_bare_ir(split_bad_ir)
-    assert split_errs.len() == 2u64
+    assert split_errs.len() == 4u64
 
     let bad_ir: str = """
 @__blood_rt_tls = thread_local global i64 0

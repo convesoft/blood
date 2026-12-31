@@ -290,7 +290,7 @@ pub fn audit_bare_ir(ir: str) -> Vec<str> {
         if !line.contains("noredzone") {
             errs.push("attribute group ${grp} missing noredzone")
         }
-        if !line.contains("noreturn") && !line.contains("\"target-features\"=\"-x87,-mmx,-sse\"") {
+        if !line.contains("\"target-features\"=\"-x87,-mmx,-sse\"") {
             errs.push("attribute group ${grp} missing general-regs-only target-features")
         }
     }
@@ -301,7 +301,7 @@ pub fn audit_bare_ir(ir: str) -> Vec<str> {
     }
     for forbid in [
         "probe-stack", "thread_local", "@llvm.threadlocal.address.p0", "@llvm.global_ctors",
-        "call i32 @fflush(", "call i32 @printf(", "call i32 @dup2(",
+        "call i32 @fflush(", "call i32 (ptr, ...) @printf(", "call i32 @printf(", "call i32 @dup2(",
     ] {
         if ir.contains(forbid) {
             errs.push("forbidden bare IR token: ${forbid}")
@@ -1169,7 +1169,7 @@ int main(void) {
     let _ = write_file_strict("${errno_pkg}/src/lib.blood", """
 namespace errnopkg;
 extern service BadErrno {
-    fn probe() -> i32 = "c_need_errno" fails { std.os.Errno }
+    fn probe() -> i32 fails { std.os.Errno } = "c_need_errno"
 }
 @export("use_errno")
 pub fn use_errno() -> i32 {
@@ -1180,7 +1180,7 @@ pub fn use_errno() -> i32 {
 """)?
     let _ = must_fail("bare C errno fails closed", run_blood_bare(ctx, [
         "build", "--target", "x86_64-unknown-none", "--emit", "staticlib", "--db", "${scratch}/db_errno", "errnopkg", "-o", "${scratch}/liberrno.a",
-    ], errno_pkg)?, "errno")?
+    ], errno_pkg)?, "does not provide errno")?
 
     std.sys.Stdio.eprintln("verify freestanding: [PASS] 6 SIGILL traps, typed fails, standalone link, and bare heap/TLS/errno negative controls")
     .Ok(true)
