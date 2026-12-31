@@ -15,10 +15,10 @@ Report artifact byte sizes, section sizes, and symbol/inlining changes against a
 ## Observed evidence (2026-12-31)
 
 - During `blf-481wsy` (`9b5bb20b9`), `dev verify krona` verified compiler provenance, host tests, `tools/test_insn_check.py`, `make check-boot`, archive/linked undefined-symbol audits, and red-zone/ISA instruction counts, but recorded no ELF/EFI sizes or symbol diffs against the previous fork commit (`cb76341e1`).
-- As a result, Bor's own adoption evaluation (`d3fe0cf` / `dfb62c3`, comparing `cb76341e1` against `9b5bb20b9`, both without `--symbols`) was the first place the following deltas appeared:
-  - `BOOTX64.EFI`: +995 B (119 additional separate `nomerge` trap sites: +605 B trap instructions, +179 B arguments net of null blame pointer, +40 B longer jumps, +200 B alignment, −29 B dropped `.site_anon`).
-  - `compat/BOOTX64.EFI`: +1,507 B.
-  - `build/handler`: 1,792 B -> 2,264 B (+472 B file, +152 B `.text`) from three newly out-of-line closure symbols (`qfnthunk_6df58aa7`, `compat.handler_569a`, `compat.serve_6418`).
+- As a result, Bor's own adoption evaluation (comparing `cb76341e1` against `9b5bb20b9`, both without `--symbols`) was the first place the following deltas appeared:
+  - `BOOTX64.EFI`: +995 B file size (on Bor `d3fe0cf` and `dfb62c3`; PE `SizeOfImage` unchanged; on `d3fe0cf`, Bor split this into 119 additional separate `nomerge` trap sites: +605 B trap instructions, +179 B arguments net of null blame pointer, +40 B longer jumps, +200 B alignment, −29 B dropped `.site_anon`).
+  - `compat/BOOTX64.EFI`: +1,507 B file size (PE `SizeOfImage` unchanged).
+  - `build/handler`: 1,792 B -> 2,264 B (+472 B file size, +152 B loaded `.text`) from three newly out-of-line closure symbols (`qfnthunk_6df58aa7`, `compat.handler_569a`, `compat.serve_6418`).
 
 ## Proposed scope
 
