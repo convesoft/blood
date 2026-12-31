@@ -46,6 +46,13 @@ pub struct TrapSiteTable {
 }
 pub fn trap_table() -> TrapSiteTable { TrapSiteTable { sites: Vec.new(), allocs: Vec.new() } }
 
+/// Whether `target` under `mode` omits per-function `.fn_*` blame tables and trap-site strings:
+/// explicit `--strip-blame` (`LocateMode.Strip`) on any target, or bare-metal targets
+/// (`x86_64-unknown-none`, which have `BlameSection.Omitted` and lower traps to `ud2`).
+pub fn unit_strips_blame(target: LlvmTarget, mode: LocateMode) -> bool {
+    (mode is LocateMode.Strip) || target_is_bare(target)
+}
+
 /// Clear all cached [[TrapSiteTable]] lookup state after `t.sites` is replaced or shrunk.
 priv fn reset_trap_site_index(mut t: TrapSiteTable) {
     t.idx.keys_ready = false

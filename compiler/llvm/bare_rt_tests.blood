@@ -237,3 +237,50 @@ test "bare x86-64 disables cooperative preemption safepoints" {
     }
     assert reason == "preemption safepoint emission requires a hosted 64-bit target"
 }
+
+test "bare x86-64 preserves safety traps without .site/.fn blame bloat while Linux keeps blame" {
+    assert unit_strips_blame(.X86_64None, .Off)
+    assert unit_strips_blame(.X86_64None, .Strip)
+    assert !unit_strips_blame(.X86_64Linux, .Off)
+    assert unit_strips_blame(.X86_64Linux, .Strip)
+
+    let cases: Vec<(BirTrapKind, str)> = [
+        (BirTrapKind.BoundsCheck, "bounds_check"),
+        (BirTrapKind.IntegerOverflow, "integer_overflow"),
+        (BirTrapKind.DivisionByZero, "division_by_zero"),
+        (BirTrapKind.RequiresViolation, "requires_violation"),
+        (BirTrapKind.EnsuresViolation, "ensures_violation"),
+        (BirTrapKind.AssertionFailed, "assertion_failed"),
+    ]
+    for (kind, name) in cases {
+        let m = unit_empty_module()
+        m.types = [BirTypeNode.Unit]
+        m.refs = [tcallee(0x7a01)]
+        m.names = [BirName { def: 0, name: "demo.trap_case" }]
+        let f = bare_test_fn([], [BirBlock {
+            id: 0, label: "entry", insts: [],
+            term: BirTerminator.Trap { kind, origin: Option.Some(7u32) },
+            loop_origin: Option.None,
+        }], Option.None)
+        f.counted = Option.Some(FnOwnership { regs: [], slots: [], blocks: [BlockOwnership { dead_on_entry: [], entry: [], insts: [] }] })
+        m.functions = [BirFunctionEntry { def: 0, function: f }]
+
+        let bare_wire = BirWire { target: "x86_64-unknown-none", entry_abi: EntryAbi.Program, arena_capacity_bytes: 0, unchecked_bounds: false, module: m.clone(), library: Option.None }
+        let bare_ir = emit_fn_unit(fixture_unit_input(bare_wire, 0, StepCount.Off, false)?)?
+        assert bare_ir.contains("call void @__blood_trap_${name}(ptr null) #1")
+        assert !bare_ir.contains("call void @__blood_blame(")
+        assert !bare_ir.contains("ptr nonnull @.blame_caller")
+        assert !bare_ir.contains("ptr nonnull @.blame_callee")
+        assert !bare_ir.contains("@.site_")
+        assert !bare_ir.contains("external hidden constant i8")
+
+        let linux_wire = BirWire { target: "x86_64-unknown-linux-gnu", entry_abi: EntryAbi.Program, arena_capacity_bytes: 0, unchecked_bounds: false, module: m, library: Option.None }
+        let linux_ir = emit_fn_unit(fixture_unit_input(linux_wire, 0, StepCount.Off, false)?)?
+        assert linux_ir.contains("call void @__blood_trap_${name}(ptr @.site_")
+        assert linux_ir.contains("@.site_")
+        assert linux_ir.contains("external hidden constant i8")
+        if kind is BirTrapKind.RequiresViolation || kind is BirTrapKind.EnsuresViolation {
+            assert linux_ir.contains("call void @__blood_blame(")
+        }
+    }
+}
