@@ -1235,8 +1235,9 @@ priv fn emit_entry_ir_direct(spec: EntryIrSpec) -> UnitEmission fails { BodyGap 
         Option.None => fail BodyGap { reason: "target" }
         Option.Some(value) => value
     }
+    let strip_blame = spec.strip_blame || target_is_bare(target)
     let traps = trap_table()
-    traps.strip_blame = spec.strip_blame
+    traps.strip_blame = strip_blame
     let names: str = ""
     let body: str = match spec.kind {
         EntryIrKind.Program { ret: EntryProgramRet.Fallible { support }, .. } => "${support.printers}${support.fail_exit}${support.glue}"
@@ -1315,13 +1316,13 @@ priv fn emit_entry_ir_direct(spec: EntryIrSpec) -> UnitEmission fails { BodyGap 
     push_rows_text(mut out, decls)
     let arena_sym = if spec.arena is EntryArena.Used { spec.arena_sym } else { Option<UnitSym>.None }
     push_entry_callees(mut out, spec.kind, buf_flush, arena_sym, spec.prop_rt, spec.cold_syms)?
-    if !spec.strip_blame {
+    if !strip_blame {
         if spec.const_trap is Option.Some(ct) { push_const_trap_cstr_hidden(mut out, ct) }
     }
     if test_done is .Emit { out.push(entry_test_done_globals(target)) }
     out.push(names)
     out.push("\n")
-    if !spec.strip_blame { push_entry_blames(mut out, spec.blames, target) }
+    if !strip_blame { push_entry_blames(mut out, spec.blames, target) }
     out.push("\n")
     push_sorted_defs(mut out, traps.sites)
     push_sorted_defs(mut out, traps.allocs)

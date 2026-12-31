@@ -194,7 +194,7 @@ pub fn prepare_function(mut e: Emit, mut run: FnEmit, m: BirModule) -> IrFnDef f
     let allow_noalias_decl = effect_allows_noalias_decl(mem, decl_attrs)
     let head = IrFnDef { cold: f.cold, decl_attrs, ..ir_fn_head(c.abi, llvm_sret_ty(m, mut e.memo, c.abi.ret), fn_sym, run.linkage, "${attrs}${mem}", dbg) }
     let dbg0: u64 = if e.md.debug { debug_location(mut e.md, sp, 0) } else { 0 }
-    let strip_blame = e.md.mode is LocateMode.Strip
+    let strip_blame = unit_strips_blame(c.target, e.md.mode)
     let traps = trap_table()
     traps.strip_blame = strip_blame
     traps.compact_wasm = wasm_compact_traps_on(c.target, e.md.mode)

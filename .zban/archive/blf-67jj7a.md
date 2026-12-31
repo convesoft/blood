@@ -1,12 +1,13 @@
 ---
 title: Implement freestanding trap and failure handling on x86_64-unknown-none
-status: todo
+status: done
 type: task
 priority: high
 parent: blf-ze54ar
 blocked_by:
   - blf-f6t6ky
 created_at: 2026-12-30T22:50:26Z
+closed_at: 2026-12-31T11:46:20Z
 ---
 
 ## Motivation and intended outcome
@@ -82,3 +83,23 @@ Non-goals:
 
 - **Freestanding traps:** Prefer `ud2` as the initial zero-dependency trap mechanism. Preserve diagnostic information where practical. Introduce configurable trap hooks when a concrete consumer requires them. Preserve language safety checks and typed failure semantics.
 - **Upstream compatibility:** Minimize divergence, reuse existing compiler abstractions, and preserve a practical path back to official upstream releases.
+
+
+## Implementation & verification summary
+
+- **Freestanding trap lowering (`compiler/llvm/runtime/trap_sites.blood`, `compiler/llvm/body/ops.blood`, `compiler/llvm/body/terminators.blood`, `compiler/llvm/body/function.blood`, `compiler/llvm/box_prim.blood`, `compiler/llvm/unit/export.blood`, `compiler/llvm/llvm_unit.blood`, `compiler/llvm/llvm_unit_entry.blood`):**
+  - Added canonical `unit_strips_blame(target, mode)` in `compiler/llvm/runtime/trap_sites.blood` (true for `--strip-blame` or bare-metal targets with `BlameSection.Omitted`).
+  - `emitter_site` returns `"null"` on `target_is_bare(fe.target)` so safety traps call named zero-dependency `ud2` thunks (`@__blood_trap_<kind>(ptr null)`, `@__blood_trap_bounds(ptr null, i64 idx, i64 len)`) without interning `.site_*` structs or `.fn_<hash>` strings in `.rodata`.
+  - `push_body_trap` skips dead `@__blood_blame` calls on bare targets while retaining exact `requires`/`ensures` trap checks.
+  - Per-function `.fn_<hash>` external declarations and entry blame tables are omitted on bare targets (matching `BlameSection.Omitted`).
+  - Hosted Linux/macOS/Windows and Wasm32 trap and blame behavior remain byte-for-byte unchanged.
+- **Resolved design questions:**
+  - **Trap representation:** Named zero-dependency `@__blood_trap_<kind>` thunks executing `call void @llvm.trap(); unreachable` (`ud2`) with `ptr null` site — zero libc/TLS/heap dependencies, zero `.rodata` site/blame bloat, and preserves exact trap kind in `%rip` plus caller return address on the stack (and `idx`/`len` in `%rsi`/`%rdx` for bounds traps). Optional consumer-defined trap hooks remain deferred until a concrete consumer requires them.
+  - **`@export` with `fails { ... }`:** Remains rejected at C ABI boundary by `compiler/check/sig/node/export.blood:471`; internal Blood functions using typed `fails { ... }` propagate and catch cleanly on bare with zero hosted runtime calls.
+- **Verification evidence:**
+  - `dev test -- compiler/llvm/bare_rt_tests.blood compiler/llvm/freestanding_tests.blood compiler/llvm/signal_safe_tests.blood compiler/llvm/llvm_unit_entry_tests.blood`: 53/53 passed.
+  - `dev checks`: passed (0 new lint findings across 9 files, `kaizen --strict` 23/23, 11/11 fork tests, 62/62 workspace tests, `zban check`, `mara project validate`).
+  - `dev build`: built `target/fork/blood` `0.0.28`, smoke test `ok`.
+  - External verification (`target/fork/blood` + fork-matched `std-store` + Clang 23.1.8 + `ld --gc-sections --no-undefined -static`, unset `BLOOD_CPU`):
+    - Bor's 4 checked-transfer callbacks (`slice_trap`, `slice_local`, `loop_trap`, `loop_local`): zero `.fn_*` undefined symbols, zero `dprintf`/`printf`/`fflush`/`_exit`/`_longjmp`, all 4 link standalone with `ld --gc-sections --no-undefined -static`, and Bor's `test.c` passes all 49 length pairs and 9 transfer cases.
+    - All 6 trap kinds (`bounds`, `overflow`, `divzero`, `requires`, `ensures`, `assert`) + typed `fails { ... }`: zero `.site_*`/`.blame_caller`/`.blame_callee`/`.fn_<hash>` relocations, valid calls & typed `fails` pass, and all 6 negative trapping inputs execute `ud2` (`SIGILL`).
