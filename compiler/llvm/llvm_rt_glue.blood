@@ -325,7 +325,6 @@ pub fn push_runtime_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, 
             emit_ir1(mut out, fe, "  ~0 = phi i32 [ 0, %rtmc_zero_~n ], [ %rtmv_~n, %rtmc_go_~n ]\n", n, reg_ssa(fe, dst))
         }
         BirOp.RtAlloc { dst, size } => {
-            if target_is_bare(c.target) { fail BodyGap { reason: "target '${target_profile(c.target).triple()}' has no default heap allocator" } }
             let n = fresh_tmp(mut fe)
             if fe.ptr_width is PtrWidth.B32 {
                 emit_ir2(mut out, fe, "  %rtahi_~n = icmp ugt i64 ~0, 2147483647\n  %rtas32_~n = trunc i64 ~0 to i32\n  %rtasz_~n = select i1 %rtahi_~n, i32 -1, i32 %rtas32_~n\n  %rtap_~n = call noalias ptr @malloc(i32 %rtasz_~n)\n  ~1 = ptrtoint ptr %rtap_~n to i64\n", n, reg_ssa(fe, size), reg_ssa(fe, dst))
@@ -334,7 +333,6 @@ pub fn push_runtime_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, 
             }
         }
         BirOp.RtFree { addr } => {
-            if target_is_bare(c.target) { fail BodyGap { reason: "target '${target_profile(c.target).triple()}' has no default heap allocator" } }
             let n = fresh_tmp(mut fe)
             emit_ir1(mut out, fe, "  %rtfp_~n = inttoptr i64 ~0 to ptr\n  call void @free(ptr %rtfp_~n)\n", n, reg_ssa(fe, addr))
         }
@@ -342,14 +340,8 @@ pub fn push_runtime_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, 
             let sym = rt_symbol_in(m, memo, "std.rt.rt_free")?
             emit_ir2(mut out, fe, "  call fastcc i8 ~0(i64 ~1)\n", 0, sym, reg_ssa(fe, addr))
         }
-        BirOp.RtStateGet { dst, slot } => {
-            if target_is_bare(c.target) { fail BodyGap { reason: "target '${target_profile(c.target).triple()}' has no hosted TLS state runtime" } }
-            state_get_op(mut out, mut fe, dst, slot)
-        }
-        BirOp.RtStateSet { slot, val } => {
-            if target_is_bare(c.target) { fail BodyGap { reason: "target '${target_profile(c.target).triple()}' has no hosted TLS state runtime" } }
-            state_set_op_for(mut out, mut fe, slot, val, c.rt_mode, c.target)
-        }
+        BirOp.RtStateGet { dst, slot } => state_get_op(mut out, mut fe, dst, slot)
+        BirOp.RtStateSet { slot, val } => state_set_op_for(mut out, mut fe, slot, val, c.rt_mode, c.target)
         BirOp.RtTrap { kind, site } => {
             emit_ir2(mut out, fe, "  call void @__blood_rt_trap(i8 ~0, i64 ~1) #1\n  unreachable\n", 0, reg_ssa(fe, kind), reg_ssa(fe, site))
         }

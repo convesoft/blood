@@ -87,6 +87,9 @@ pub fn body_scalar(m: BirModule, ty: u32) -> BirScalar {
 /// When `nofull` is true, the caller has proved this `BufPush`'s destination buffer is a live
 /// allocation with `len < cap < CAP_LIMIT`, so the grow guard and capacity load can be omitted.
 pub fn push_core_op(mut e: Emit, mut fe: FnEmitter, c: FnCtx, scan: CheckScan, m: BirModule, op: BirOp, nofull: bool = false) fails { BodyGap } {
+    if target_is_bare(c.target) && bare_unsupported_op(op) is .Some(what) {
+        fail BodyGap { reason: "target '${target_profile(c.target).triple()}' has no ${what}" }
+    }
     match op {
         BirOp.Const { .. } | BirOp.Unary { .. } | BirOp.Binary { .. } | BirOp.MathUnary { .. } | BirOp.CarryArith { .. }
         | BirOp.Cast { .. } | BirOp.BlackBox { .. } => push_scalar_op(mut e, mut fe, c, m, op)?
@@ -350,7 +353,6 @@ pub fn push_control_op(mut e: Emit, mut fe: FnEmitter, c: FnCtx, scan: CheckScan
             }
         }
         BirOp.RtCellAddr { dst, ty, cell } => {
-            if target_is_bare(c.target) { fail BodyGap { reason: "target '${target_profile(c.target).triple()}' has no hosted runtime singleton storage" } }
             let sa = type_size_align(m, mut e.memo.abi, ty)
             let s = match cell { RtCell.Root => RtSingleton.Root, RtCell.Tls => RtSingleton.Tls }
             let rc = rt_singleton(s)
@@ -365,7 +367,6 @@ pub fn push_control_op(mut e: Emit, mut fe: FnEmitter, c: FnCtx, scan: CheckScan
             } else { inst_ir2(mut e.out, fe, "  ~0 = ptrtoint ptr ~1 to i64", reg_ssa(fe, dst), sym) }
         }
         BirOp.CurrentTid { dst } => {
-            if target_is_bare(c.target) { fail BodyGap { reason: "target '${target_profile(c.target).triple()}' has no hosted TLS thread id" } }
             fe.traps.sites.push(rt_cell_row(c.rt_mode, c.target, .Tid))
             let n = fresh_tmp(mut fe)
             emit_ir2(mut e.out, fe, "  %tidp_~n = ~0\n  ~1 = ptrtoint ptr %tidp_~n to i64\n", n, rt_tls_addr_call(c.rt_mode, c.target, "@__blood_tls_tid"), reg_ssa(fe, dst))

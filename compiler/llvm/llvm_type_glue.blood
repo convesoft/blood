@@ -437,7 +437,7 @@ priv fn write_type_glue_in(mut out: GlueOut, m: BirModule, mut memo: EmitMemo, i
                         let bare_trap = bare_str_trap_ir()
                         // Without `std.rt.str_clone_val` on a bare target, static (`cap == 0`) and SSO `str`
                         // values skip retain; route the slow branch (`cap > 0 || cap == STR_CAP_BORROWED`)
-                        // through `@__blood_rt_trap` so the interim `_setjmp` trap firewall catches it.
+                        // through `@__blood_rt_trap` (trapping via `@llvm.trap()`).
                         glue_fn(mut out, mut memo, glue_ptr_nocap_head("__blood_retain_${tag}", "alwaysinline "), ["@__blood_rt_trap"],
                             "entry:\n${ret_guard}clone:\n${bare_trap}done:\n  ret void\n}\n\n")
                     }

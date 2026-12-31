@@ -1,4 +1,5 @@
-/// Minimal 64-bit freestanding bare-metal runtime IR emitter (`rt.ll`) for `x86_64-unknown-none`.
+/// Minimal 64-bit freestanding bare-metal runtime IR emitter (`rt.ll`) and fail-closed
+/// post-emit guards for `x86_64-unknown-none`.
 ///
 /// Emits zero Linux, POSIX, or libc external declarations, zero `thread_local` globals or
 /// `@llvm.threadlocal.address.p0` accesses, zero `@llvm.global_ctors` host initializers, and no
@@ -6,26 +7,8 @@
 /// untouched.
 namespace compiler;
 
-/// Freestanding bare-metal 64-bit runtime emission seam for `RtInput`.
-pub trait BareRtEmit {
-    /// Emit the self-contained freestanding 64-bit bare-metal shared runtime IR (`rt.ll`).
-    fn emit_bare_rt_ir(rt: Self) -> str fails { BodyGap }
-}
-
-impl BareRtEmit for RtInput {
-    fn emit_bare_rt_ir(rt: RtInput) -> str fails { BodyGap } {
-        bare_rt_ir(rt)?
-    }
-}
-
-priv fn bare_rt_ir(rt: RtInput) -> str fails { BodyGap } {
-    if rt.mode is RtMode.Shared {
-        fail BodyGap { reason: "shared runtime is supplied by the host" }
-    }
-    let target = rt_input_target(rt)?
-    if !target_is_bare(target) || !target_is_freestanding(target) {
-        fail BodyGap { reason: "bare freestanding runtime requires a bare target, got ${rt.target}" }
-    }
+/// Emit the self-contained freestanding 64-bit bare-metal shared runtime IR (`rt.ll`).
+pub fn bare_rt_ir(rt: RtInput, target: LlvmTarget) -> str fails { BodyGap } {
     if !(target_ptr_width(target) is PtrWidth.B64) {
         fail BodyGap { reason: "bare freestanding 64-bit runtime requires a 64-bit target, got ${rt.target}" }
     }
@@ -34,7 +17,11 @@ priv fn bare_rt_ir(rt: RtInput) -> str fails { BodyGap } {
     let out = str_cap_seed(8192u64, "source_filename = \"blood\"\n; Freestanding ${triple} runtime\n")
     push_target_header(mut out, target, triple)
     out.push("\n${DECL_TRAP}\n\n")
-    out.push("@__blood_buf_empty = ${link}global [8 x i8] zeroinitializer, align 64\n\n")
+    out.push("@__blood_buf_empty = ${link}global [8 x i8] zeroinitializer, align 64\n")
+    push_cstr_linked(mut out, "@.blame_host", "<host>", link, Option.None)
+    push_cstr_linked(mut out, "@.blame_caller", "caller", link, Option.None)
+    push_cstr_linked(mut out, "@.blame_callee", "callee", link, Option.None)
+    out.push("\n")
     out.push("define ${link}void @__blood_blame(ptr %party, ptr %fn_name, i32 %expr_id) cold noinline #0 {\nentry:\n  ret void\n}\n\n")
     out.push("define ${link}void @__blood_rt_trap(i8 %kind, i64 %site) #1 {\nentry:\n  call void @llvm.trap()\n  unreachable\n}\n\n")
     out.push("define ${link}void @__blood_fail_report() #1 {\nentry:\n  call void @llvm.trap()\n  unreachable\n}\n\n")
@@ -49,4 +36,60 @@ priv fn bare_rt_ir(rt: RtInput) -> str fails { BodyGap } {
     push_elf_pie_module_flags(mut out, target, rt.mode)
     out.push("\n${unit_attrs_for(unit_unwind_for(target, rt.apple_objc, rt.mode), target, rt.target_attrs)}")
     out
+}
+
+/// Returns the hosted-runtime reason when `op` requires hosted TLS, heap allocation, or
+/// unwind/interruption runtime state unavailable on bare-metal targets.
+pub fn bare_unsupported_op(op: BirOp) -> Option<str> {
+    match op {
+        BirOp.RtAlloc { .. } | BirOp.RtFree { .. } => .Some("default heap allocator")
+        BirOp.RtStateGet { .. } | BirOp.RtStateSet { .. } => .Some("hosted TLS state runtime")
+        BirOp.RtCellAddr { .. } => .Some("hosted runtime singleton storage")
+        BirOp.CurrentTid { .. } => .Some("hosted TLS thread id")
+        BirOp.ArenaSave { .. } | BirOp.ArenaRestore { .. } | BirOp.ArenaAllocSlice { .. } => .Some("hosted TLS arena runtime")
+        BirOp.PerfCounter { counter: .HeapAllocs | .HeapBytes | .BufferCopies, .. } => .Some("hosted TLS performance counters")
+        BirOp.UnwindBegin { .. } | BirOp.UnwindEnd { .. } => .Some("hosted TLS unwind/defer runtime")
+        BirOp.InterruptTake { .. } => .Some("hosted TLS interruption runtime")
+        _ => .None
+    }
+}
+
+/// Hosted-only runtime symbols that bare-metal units must never emit or reference.
+priv const BARE_FORBIDDEN_SITE_SYMS: [str; 12] = [
+    "@llvm.threadlocal.address.p0",
+    "@__blood_rt_tls",
+    "@__blood_tls_tid",
+    "@__blood_steps_left",
+    "@__blood_export_jmp",
+    "@__blood_arena_base",
+    "@__blood_arena_wm",
+    "@__blood_arena_drops",
+    "@__blood_heap_deadline",
+    "@__blood_copy_deadline",
+    "@__blood_heap_allocs",
+    "@__blood_buffer_copies",
+]
+
+/// Post-emit fail-closed guard for bare targets: refuses any emitted function body that
+/// referenced hosted TLS globals, `@llvm.threadlocal.address.p0`, or default `@malloc`/`@free`
+/// (covering `@budget(...)` deadlines, unwinds, atomic TID reads, captures, and C-string heap
+/// temporaries in one canonical place).
+pub fn bare_check_emitted_ir(target: LlvmTarget, tls_refs: [str], sites: [EmitRow], ir: view str) fails { BodyGap } {
+    let triple = target_profile(target).triple()
+    if tls_refs.len() > 0 {
+        fail BodyGap { reason: "target '${triple}' has no hosted TLS runtime (referenced ${tls_refs[0]})" }
+    }
+    for row in sites {
+        for bad in BARE_FORBIDDEN_SITE_SYMS {
+            if row.key == bad {
+                fail BodyGap { reason: "target '${triple}' has no hosted TLS runtime (referenced ${row.key})" }
+            }
+        }
+    }
+    if std.text.contains(ir, "@llvm.threadlocal.address.p0") {
+        fail BodyGap { reason: "target '${triple}' has no hosted TLS runtime (emitted @llvm.threadlocal.address.p0)" }
+    }
+    if std.text.contains(ir, "call noalias ptr @malloc(") || std.text.contains(ir, "call ptr @malloc(") || std.text.contains(ir, "call void @free(") {
+        fail BodyGap { reason: "target '${triple}' has no default heap allocator (emitted @malloc/@free)" }
+    }
 }

@@ -255,6 +255,9 @@ priv fn tramp_fails_enum_matches(m: BirModule, res: BirEnumDef, nom: BirEnumDef)
 /// frames.
 pub fn trampoline_for(mut rows: Vec<EmitRow>, m: BirModule, mut memo: EmitMemo, mut traps: TrapSiteTable, target: LlvmTarget, flags: HeadFlags, key: u32, cb: CCallback, rt_mode: RtMode, apple_objc: bool) fails { BodyGap } {
     require_target_ptr_width(memo.abi.ptr, target, "trampoline ABI memo")?
+    if target_is_bare(target) {
+        fail BodyGap { reason: "target '${target_profile(target).triple()}' does not support C callback trampolines (requires hosted TLS continuation state); use @c_fn(..., signal_safe: true)" }
+    }
     let f = m.functions[fn_row_or_gap(memo.abi.functions, key)?].function
     if f.signal_safe {
         fail BodyGap { reason: "signal_safe function cannot be lowered as a C callback trampoline; pass its @c_symbol instead" }
